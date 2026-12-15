@@ -1,5 +1,5 @@
---// NOXOURIA INDEX LARP (v7)
---// Dual-Relay Multiplayer Sync (No Friend List Needed) + R6/R15 Body Split + Multi-Sort + Inspect Merger
+--// NOXOURIA INDEX LARP (v8)
+--// Verified POST/PUT Multiplayer Sync + StreamingEnabled Auto-Reattach + R6/R15 Body Split + Multi-Sort
 
 if _G.NoxouriaIndexCleanup then pcall(_G.NoxouriaIndexCleanup) end
 if _G.NexouriaCatalogCleanup then pcall(_G.NexouriaCatalogCleanup) end
@@ -48,13 +48,20 @@ local function FormatCompactRobux(n)
 end
 
 --// ==========================================
---// HTTP & ROBLOX CATALOG API HELPERS
+--// HTTP & ROBLOX CATALOG API HELPERS (ALL EXECUTORS)
 --// ==========================================
+local genv = (pcall(function() return getgenv() end) and getgenv()) or _G
+
 local HttpRequestFn = (type(request) == "function" and request)
     or (type(http_request) == "function" and http_request)
+    or (type(genv.request) == "function" and genv.request)
+    or (type(genv.http_request) == "function" and genv.http_request)
     or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+    or (type(genv.syn) == "table" and type(genv.syn.request) == "function" and genv.syn.request)
     or (type(http) == "table" and type(http.request) == "function" and http.request)
+    or (type(genv.http) == "table" and type(genv.http.request) == "function" and genv.http.request)
     or (type(fluxus) == "table" and type(fluxus.request) == "function" and fluxus.request)
+    or (type(genv.fluxus) == "table" and type(genv.fluxus.request) == "function" and genv.fluxus.request)
     or nil
 
 local function UrlEncode(str)
@@ -72,15 +79,18 @@ local function HttpRequestRaw(options)
         local ok, res = pcall(function()
             return HttpRequestFn(options)
         end)
-        if ok and type(res) == "table" and res.StatusCode and res.StatusCode >= 200 and res.StatusCode < 300 then
-            return res.Body or "", true
+        if ok and type(res) == "table" then
+            local code = tonumber(res.StatusCode)
+            if (code and code >= 200 and code < 300) or (not code and res.Success == true) then
+                return res.Body or "", true
+            end
         end
     end
     if (not options.Method or options.Method == "GET") then
         local ok2, body = pcall(function()
             return game:HttpGet(options.Url, true)
         end)
-        if ok2 and body ~= nil then
+        if ok2 and type(body) == "string" then
             return body, true
         end
     end
@@ -409,7 +419,7 @@ local PendingTokens = {}
 local SyncEnabled = true
 local CoreGuiMirrorEnabled = true
 local SafeJobId = (game.JobId and game.JobId ~= "") and game.JobId or "public"
-local SyncTopic = "noxouria_larp_v7_" .. tostring(game.PlaceId) .. "_" .. SafeJobId
+local SyncTopic = "noxouria_larp_v8_" .. tostring(game.PlaceId) .. "_" .. SafeJobId
 
 local function CaptureUserBackup(userId, char)
     local uKey = tostring(userId)
@@ -449,7 +459,7 @@ local function IsOpValid(k, token)
 end
 
 --// ==========================================
---// ENGINE VISUAL CHARACTER (R6 & R15 + HEADS)
+--// ENGINE VISUAL CHARACTER (R6 & R15 + HEADS + STREAMING SAFE)
 --// ==========================================
 local function RemoveAccessoryFromChar(char, assetId)
     if not char then return end
@@ -501,7 +511,13 @@ local function ApplyAccessoryAsync(userId, char, assetId)
         handle.CanQuery = false
         handle.Massless = true
 
-        local head = char:FindFirstChild("Head")
+        --// Tunggu Head/Torso stream-in jika karakter teman berada di map StreamingEnabled
+        local head = char:FindFirstChild("Head") or char:WaitForChild("Head", 5)
+        if not IsOpValid(opKey, token) or not char.Parent then
+            inst:Destroy()
+            return
+        end
+
         local torso = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
         local targetPart = head or torso
         local targetCFrame = targetPart and (targetPart.CFrame * CFrame.new(0, 0.5, 0)) or char:GetPivot()
@@ -581,18 +597,19 @@ local function ApplyFaceAsync(userId, char, assetId)
     local backup = UserBackups[tostring(userId)]
     local opKey, token = NextOpToken(userId, "face")
 
-    local head = char:FindFirstChild("Head")
-    if not head then return end
-    local face = head:FindFirstChildOfClass("Decal") or Instance.new("Decal", head)
-    face.Name = "face"
-    face.Face = Enum.NormalId.Front
-
-    if not assetId then
-        if backup then face.Texture = backup.FaceTexture end
-        return
-    end
-
     task.spawn(function()
+        local head = char:FindFirstChild("Head") or char:WaitForChild("Head", 5)
+        if not head or not IsOpValid(opKey, token) or not char.Parent then return end
+
+        local face = head:FindFirstChildOfClass("Decal") or Instance.new("Decal", head)
+        face.Name = "face"
+        face.Face = Enum.NormalId.Front
+
+        if not assetId then
+            if backup then face.Texture = backup.FaceTexture end
+            return
+        end
+
         local loaded = GetCachedAssetAsync(assetId)
         if not loaded or not IsOpValid(opKey, token) or not char.Parent then
             if loaded then loaded:Destroy() end
@@ -1144,13 +1161,13 @@ task.spawn(function()
 end)
 
 --// ==========================================
---// DUAL-RELAY MULTIPLAYER SYNC (POST + GET FALLBACK)
+--// VERIFIED MULTIPLAYER SYNC (POST + PUT + STREAM REATTACH)
 --// ==========================================
 local SyncCounterLabel = nil
 local StatusFooterRef = nil
 local LastBroadcastHash = ""
 local LastBroadcastTime = 0
-local LastTxStatus = "WAIT"
+local LastTxStatus = HttpRequestFn and "INIT" or "NO-POST"
 
 local function SerializeLocalOutfit()
     local accList = {}
@@ -1208,17 +1225,29 @@ local function UpdateSyncCounterUI()
     local count = 0
     for uidStr, entry in pairs(RemoteOutfits) do
         local plr = Players:GetPlayerByUserId(tonumber(uidStr))
-        if plr and (os.clock() - entry.LastSeen) < 180 then
+        if plr and (os.clock() - entry.LastSeen) < 300 then
             count += 1
         end
     end
     if SyncEnabled then
         SyncCounterLabel.Text = string.format("SYNC: %d | %s", count, LastTxStatus)
-        SyncCounterLabel.BackgroundColor3 = (count > 0) and Color3.fromRGB(22, 101, 52) or Color3.fromRGB(76, 29, 149)
+        if count > 0 then
+            SyncCounterLabel.BackgroundColor3 = Color3.fromRGB(22, 101, 52)
+        elseif LastTxStatus == "READY" then
+            SyncCounterLabel.BackgroundColor3 = Color3.fromRGB(91, 33, 182)
+        else
+            SyncCounterLabel.BackgroundColor3 = Color3.fromRGB(153, 27, 27)
+        end
     else
         SyncCounterLabel.Text = "SYNC: OFF"
         SyncCounterLabel.BackgroundColor3 = Color3.fromRGB(40, 34, 58)
     end
+end
+
+local function VerifyRelayAck(body)
+    if type(body) ~= "string" or body == "" then return false end
+    local ok, parsed = pcall(function() return HttpService:JSONDecode(body) end)
+    return ok and type(parsed) == "table" and parsed.event == "message"
 end
 
 local function BroadcastLocalOutfit(force)
@@ -1227,35 +1256,39 @@ local function BroadcastLocalOutfit(force)
     local encoded = HttpService:JSONEncode(payload)
     local now = os.clock()
 
-    if not force and encoded == LastBroadcastHash and (now - LastBroadcastTime) < 10 then
+    if not force and encoded == LastBroadcastHash and (now - LastBroadcastTime) < 12 then
         return
     end
     LastBroadcastHash = encoded
     LastBroadcastTime = now
 
     task.spawn(function()
-        --// Metode 1: HTTP POST
-        local _, okPost = HttpRequestRaw({
-            Url = "https://ntfy.sh/" .. SyncTopic,
+        local targetUrl = "https://ntfy.sh/" .. SyncTopic
+        local respBody, okPost = HttpRequestRaw({
+            Url = targetUrl,
             Method = "POST",
             Headers = {
-                ["Content-Type"] = "text/plain",
-                ["Title"] = "NoxouriaSyncV7"
+                ["Content-Type"] = "text/plain"
             },
             Body = encoded
         })
 
-        --// Metode 2 (Auto-Fallback): HTTP GET Publish (Tembus di semua executor HP/PC)
-        if not okPost then
-            local cb = tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999))
-            local pubUrl = "https://ntfy.sh/" .. SyncTopic .. "/publish?message=" .. UrlEncode(encoded) .. "&_cb=" .. cb
-            local _, okGet = HttpRequestRaw({
-                Url = pubUrl,
-                Method = "GET"
-            })
-            LastTxStatus = okGet and "GET:OK" or "ERR"
+        if okPost and VerifyRelayAck(respBody) then
+            LastTxStatus = "READY"
         else
-            LastTxStatus = "TX:OK"
+            local respPut, okPut = HttpRequestRaw({
+                Url = targetUrl,
+                Method = "PUT",
+                Headers = {
+                    ["Content-Type"] = "text/plain"
+                },
+                Body = encoded
+            })
+            if okPut and VerifyRelayAck(respPut) then
+                LastTxStatus = "READY"
+            else
+                LastTxStatus = HttpRequestFn and "TX-ERR" or "NO-POST"
+            end
         end
 
         UpdateSyncCounterUI()
@@ -1266,7 +1299,7 @@ local function PollRemoteOutfits()
     if ScriptUnloaded or not SyncEnabled then return end
     local cb = tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999))
     local body, okReq = HttpRequestRaw({
-        Url = "https://ntfy.sh/" .. SyncTopic .. "/json?poll=1&since=5m&_cb=" .. cb,
+        Url = "https://ntfy.sh/" .. SyncTopic .. "/json?poll=1&since=10m&_cb=" .. cb,
         Method = "GET"
     })
     if not okReq or not body or body == "" then return end
@@ -1301,12 +1334,30 @@ local function PollRemoteOutfits()
                             end
                         end
                         if isNewUser then
-                            task.delay(0.3, function()
+                            task.delay(0.35, function()
                                 BroadcastLocalOutfit(true)
                             end)
                         end
                     end
                 end
+            end
+        end
+    end
+
+    --// Pastikan aksesoris teman tetap terpasang jika baru stream-in di map luas
+    for uidStr, entry in pairs(RemoteOutfits) do
+        local uid = tonumber(uidStr)
+        local plr = uid and Players:GetPlayerByUserId(uid)
+        if plr and plr.Character and entry.Outfit then
+            local needsReapply = false
+            for accIdStr in pairs(entry.Outfit.Accessories) do
+                if not plr.Character:FindFirstChild("NoxouriaAcc_" .. accIdStr) then
+                    needsReapply = true
+                    break
+                end
+            end
+            if needsReapply then
+                ApplyFullOutfitToPlayer(uid, plr.Character, entry.Outfit)
             end
         end
     end
@@ -1318,16 +1369,16 @@ local function PollRemoteOutfits()
 end
 
 task.spawn(function()
-    task.wait(0.6)
+    task.wait(0.5)
     BroadcastLocalOutfit(true)
     while not ScriptUnloaded do
         if SyncEnabled then
             pcall(PollRemoteOutfits)
-            if (os.clock() - LastBroadcastTime) >= 10 then
+            if (os.clock() - LastBroadcastTime) >= 12 then
                 BroadcastLocalOutfit(true)
             end
         end
-        task.wait(3.2)
+        task.wait(3.0)
     end
 end)
 
@@ -1360,7 +1411,7 @@ end
 Bind(Players.PlayerAdded, HookRemotePlayerRespawn)
 
 --// ==========================================
---// UI KATALOG (NOXOURIA INDEX LARP v7)
+--// UI KATALOG (NOXOURIA INDEX LARP v8)
 --// ==========================================
 local GuiParent = (gethui and gethui()) or CoreGui
 local OldGui = GuiParent:FindFirstChild("NoxouriaIndexHUD")
@@ -1399,7 +1450,7 @@ TitleLbl.Size = UDim2.new(0, 235, 1, 0)
 TitleLbl.Position = UDim2.fromOffset(14, 0)
 TitleLbl.BackgroundTransparency = 1
 TitleLbl.Font = Enum.Font.GothamBlack
-TitleLbl.Text = "NOXOURIA INDEX LARP v7"
+TitleLbl.Text = "NOXOURIA INDEX LARP v8"
 TitleLbl.TextColor3 = Color3.fromRGB(216, 180, 254)
 TitleLbl.TextSize = 13
 TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -1410,7 +1461,7 @@ SyncBtn.Size = UDim2.fromOffset(112, 24)
 SyncBtn.Position = UDim2.new(1, -408, 0, 7)
 SyncBtn.BackgroundColor3 = Color3.fromRGB(76, 29, 149)
 SyncBtn.Font = Enum.Font.GothamBold
-SyncBtn.Text = "SYNC: 0 | WAIT"
+SyncBtn.Text = "SYNC: 0 | " .. LastTxStatus
 SyncBtn.TextColor3 = Color3.fromRGB(233, 213, 255)
 SyncBtn.TextSize = 9
 SyncBtn.Parent = Header

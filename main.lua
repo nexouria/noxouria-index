@@ -1,5 +1,5 @@
---// NOXOURIA INDEX LARP (v6)
---// Zero-Hook Safe Client Catalog + Native Inspect Merger + R6/R15 Body Split + Multi-Sort + Server Sync
+--// NOXOURIA INDEX LARP (v7)
+--// Dual-Relay Multiplayer Sync (No Friend List Needed) + R6/R15 Body Split + Multi-Sort + Inspect Merger
 
 if _G.NoxouriaIndexCleanup then pcall(_G.NoxouriaIndexCleanup) end
 if _G.NexouriaCatalogCleanup then pcall(_G.NexouriaCatalogCleanup) end
@@ -73,18 +73,18 @@ local function HttpRequestRaw(options)
             return HttpRequestFn(options)
         end)
         if ok and type(res) == "table" and res.StatusCode and res.StatusCode >= 200 and res.StatusCode < 300 then
-            return res.Body or ""
+            return res.Body or "", true
         end
     end
     if (not options.Method or options.Method == "GET") then
         local ok2, body = pcall(function()
             return game:HttpGet(options.Url, true)
         end)
-        if ok2 and body and body ~= "" then
-            return body
+        if ok2 and body ~= nil then
+            return body, true
         end
     end
-    return nil
+    return nil, false
 end
 
 local function FetchJsonFromUrl(url)
@@ -96,12 +96,12 @@ local function FetchJsonFromUrl(url)
             ["User-Agent"] = "Roblox/WinInet"
         }
     })
-    if not body then
+    if not body or body == "" then
         local proxyUrl = string.gsub(url, "https://catalog%.roblox%.com", "https://catalog.roproxy.com")
         proxyUrl = string.gsub(proxyUrl, "https://economy%.roblox%.com", "https://economy.roproxy.com")
         body = HttpRequestRaw({Url = proxyUrl, Method = "GET"})
     end
-    if body then
+    if body and body ~= "" then
         local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
         if ok and data then return data end
     end
@@ -114,7 +114,7 @@ end
 local ExcludedAssetTypes = {
     [48] = true, [49] = true, [50] = true, [51] = true,
     [52] = true, [53] = true, [54] = true, [55] = true,
-    [56] = true, [61] = true, [78] = true, -- Animasi & Emote dihapus total
+    [56] = true, [61] = true, [78] = true,
 }
 
 local AssetTypeMap = {
@@ -151,46 +151,44 @@ local CategoryApiParams = {
 }
 
 local SortModes = {
-    {Id = "POPULAR",   Label = "POPULAR",          ApiSort = "2"},
-    {Id = "ROBUX_DESC",Label = "ROBUX: HIGH -> LOW", ApiSort = "5"},
-    {Id = "ROBUX_ASC", Label = "ROBUX: LOW -> HIGH", ApiSort = "4"},
-    {Id = "NAME_ASC",  Label = "NAME: A -> Z",     ApiSort = "2"},
-    {Id = "NAME_DESC", Label = "NAME: Z -> A",     ApiSort = "2"},
+    {Id = "POPULAR",    Label = "POPULAR",            ApiSort = "2"},
+    {Id = "ROBUX_DESC", Label = "ROBUX: HIGH -> LOW", ApiSort = "5"},
+    {Id = "ROBUX_ASC",  Label = "ROBUX: LOW -> HIGH", ApiSort = "4"},
+    {Id = "NAME_ASC",   Label = "NAME: A -> Z",       ApiSort = "2"},
+    {Id = "NAME_DESC",  Label = "NAME: Z -> A",       ApiSort = "2"},
 }
 local ActiveSortMode = SortModes[1]
 
---// Estimasi Harga / RAP Item Ikonik LARP
 local KnownPrices = {
-    ["21070012"]   = 110000000, -- Dominus Empyreus
-    ["48545806"]   = 45000000,  -- Dominus Frigidus
-    ["138932314"]  = 32000000,  -- Dominus Aureus
-    ["96103379"]   = 25000000,  -- Dominus Infernus
-    ["64444871"]   = 18500000,  -- Dominus Messor
-    ["162067148"]  = 16000000,  -- Dominus Astra
-    ["1031429"]    = 14500000,  -- Domino Crown
-    ["250395631"]  = 8500000,   -- Dominus Rex
-    ["527365852"]  = 4200000,   -- Dominus Praefectus
-    ["1285307"]    = 2900000,   -- Sparkle Time Fedora
-    ["1365767"]    = 2400000,   -- Valkyrie Helm
-    ["124730194"]  = 1150000,   -- Blackvalk
-    ["215718515"]  = 950000,    -- Fiery Horns of the Netherworld
-    ["11748356"]   = 850000,    -- Clockwork's Shades
-    ["1235488"]    = 790000,    -- Clockwork's Headphones
-    ["2830437685"] = 680000,    -- Emerald Valkyrie
-    ["74891470"]   = 520000,    -- Frozen Horns of the Frigid Planes
-    ["1744060292"] = 185000,    -- Black Iron Horns
-    ["494291269"]  = 145000,    -- Super Super Happy Face
-    ["1402432199"] = 50000,     -- Violet Valkyrie
-    ["134082579"]  = 31000,     -- Headless Head
-    ["139607718"]  = 17000,     -- Korblox Deathspeaker Right Leg
-    ["139607673"]  = 17000,     -- Korblox Deathspeaker Left Leg
-    ["139607570"]  = 17000,     -- Korblox Deathspeaker Left Arm
-    ["139607625"]  = 17000,     -- Korblox Deathspeaker Right Arm
-    ["139607770"]  = 17000,     -- Korblox Deathspeaker Torso
-    ["139607855"]  = 17000,     -- Korblox Deathspeaker Head
+    ["21070012"]   = 110000000,
+    ["48545806"]   = 45000000,
+    ["138932314"]  = 32000000,
+    ["96103379"]   = 25000000,
+    ["64444871"]   = 18500000,
+    ["162067148"]  = 16000000,
+    ["1031429"]    = 14500000,
+    ["250395631"]  = 8500000,
+    ["527365852"]  = 4200000,
+    ["1285307"]    = 2900000,
+    ["1365767"]    = 2400000,
+    ["124730194"]  = 1150000,
+    ["215718515"]  = 950000,
+    ["11748356"]   = 850000,
+    ["1235488"]    = 790000,
+    ["2830437685"] = 680000,
+    ["74891470"]   = 520000,
+    ["1744060292"] = 185000,
+    ["494291269"]  = 145000,
+    ["1402432199"] = 50000,
+    ["134082579"]  = 31000,
+    ["139607718"]  = 17000,
+    ["139607673"]  = 17000,
+    ["139607570"]  = 17000,
+    ["139607625"]  = 17000,
+    ["139607770"]  = 17000,
+    ["139607855"]  = 17000,
 }
 
---// Katalog Awal Khusus LARP (Tanpa Bundle Utuh, Semua Pecahan Terpisah)
 local PresetCatalog = {
     {Id = 215718515,  Name = "Fiery Horns of the Netherworld",     Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 950000},
     {Id = 74891470,   Name = "Frozen Horns of the Frigid Planes",  Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 520000},
@@ -219,7 +217,6 @@ local PresetCatalog = {
     {Id = 139607855,  Name = "Korblox Deathspeaker Head",          Cat = "BODY",    Kind = "BodyPart",  Slot = "Head",     Tag = "HEAD",  Price = 17000},
 }
 
---// Cache Metadata & Harga Item
 local ItemMetaCache = {}
 local MetaFetchLocks = {}
 
@@ -274,7 +271,6 @@ local function GetItemMarketDetailsAsync(id)
     return meta
 end
 
---// Pecah Bundle menjadi Bagian Tubuh Individu (Head, Torso, LeftArm, RightArm, LeftLeg, RightLeg)
 local UnpackedBundleCache = {}
 
 local function UnpackBundleToPartsAsync(bundleId, bundlePrice)
@@ -302,14 +298,12 @@ local function UnpackBundleToPartsAsync(bundleId, bundlePrice)
         return AssetService:GetBundleDetailsAsync(bundleId)
     end)
     if ok and details and details.Items then
-        local partCount = 0
         for _, bItem in ipairs(details.Items) do
             if bItem.Type == "Asset" then
                 local m = GetItemMarketDetailsAsync(bItem.Id)
                 if m and not ExcludedAssetTypes[m.AssetTypeId] then
                     local mapped = AssetTypeMap[m.AssetTypeId]
                     if mapped then
-                        partCount += 1
                         table.insert(pieces, {
                             Id = bItem.Id,
                             Name = m.Name,
@@ -329,9 +323,7 @@ local function UnpackBundleToPartsAsync(bundleId, bundlePrice)
     return pieces
 end
 
---// Pre-load pecahan Korblox Deathwalker & metadata preset di background
 task.spawn(function()
-    -- Cari & pecahkan Korblox Deathwalker secara otomatis agar Head & Limbs-nya tersedia
     local dwRes = FetchJsonFromUrl("https://catalog.roblox.com/v1/search/items/details?Category=4&Keyword=" .. UrlEncode("Korblox Deathwalker") .. "&Limit=10")
     if dwRes and type(dwRes.data) == "table" then
         for _, raw in ipairs(dwRes.data) do
@@ -416,7 +408,8 @@ local PendingTokens = {}
 
 local SyncEnabled = true
 local CoreGuiMirrorEnabled = true
-local SyncTopic = "noxouria_larp_v6_" .. tostring(game.PlaceId) .. "_" .. tostring(game.JobId)
+local SafeJobId = (game.JobId and game.JobId ~= "") and game.JobId or "public"
+local SyncTopic = "noxouria_larp_v7_" .. tostring(game.PlaceId) .. "_" .. SafeJobId
 
 local function CaptureUserBackup(userId, char)
     local uKey = tostring(userId)
@@ -639,7 +632,6 @@ local function ApplyBodyPartAsync(userId, char, slot, assetId)
     if not hum then return end
     local opKey, token = NextOpToken(userId, "body_" .. slot)
 
-    --// Reset atau Headless khusus untuk slot Head
     if slot == "Head" then
         local head = char:FindFirstChild("Head")
         if head then
@@ -709,7 +701,6 @@ local function ApplyBodyPartAsync(userId, char, slot, assetId)
             end
             pcall(function() hum:BuildRigFromAttachments() end)
         else
-            --// Dukungan R6 (CharacterMesh & 3D Sculped Head seperti Korblox Deathwalker Head)
             local r6Folder = container:FindFirstChild("R6") or container
             local bpEnum = SlotToR6BodyPartEnum[slot]
             if bpEnum then
@@ -736,7 +727,6 @@ local function ApplyBodyPartAsync(userId, char, slot, assetId)
                 end
             end
 
-            --// Jika Head modern (R15 MeshPart saja), konversi ke SpecialMesh di R6
             if slot == "Head" and not appliedR6Head then
                 local meshPart = container:FindFirstChild("Head", true) or container:FindFirstChildWhichIsA("MeshPart", true)
                 local head = char:FindFirstChild("Head")
@@ -1154,11 +1144,13 @@ task.spawn(function()
 end)
 
 --// ==========================================
---// MULTIPLAYER SYNC (TANPA PERLU ADD FRIEND)
+--// DUAL-RELAY MULTIPLAYER SYNC (POST + GET FALLBACK)
 --// ==========================================
 local SyncCounterLabel = nil
+local StatusFooterRef = nil
 local LastBroadcastHash = ""
 local LastBroadcastTime = 0
+local LastTxStatus = "WAIT"
 
 local function SerializeLocalOutfit()
     local accList = {}
@@ -1172,6 +1164,7 @@ local function SerializeLocalOutfit()
 
     return {
         uid = LocalPlayer.UserId,
+        usr = LocalPlayer.Name,
         acc = accList,
         shirt = LocalOutfit.Shirt and LocalOutfit.Shirt.Id or nil,
         pants = LocalOutfit.Pants and LocalOutfit.Pants.Id or nil,
@@ -1210,6 +1203,24 @@ local function DeserializeRemoteOutfit(payload)
     return st
 end
 
+local function UpdateSyncCounterUI()
+    if not SyncCounterLabel then return end
+    local count = 0
+    for uidStr, entry in pairs(RemoteOutfits) do
+        local plr = Players:GetPlayerByUserId(tonumber(uidStr))
+        if plr and (os.clock() - entry.LastSeen) < 180 then
+            count += 1
+        end
+    end
+    if SyncEnabled then
+        SyncCounterLabel.Text = string.format("SYNC: %d | %s", count, LastTxStatus)
+        SyncCounterLabel.BackgroundColor3 = (count > 0) and Color3.fromRGB(22, 101, 52) or Color3.fromRGB(76, 29, 149)
+    else
+        SyncCounterLabel.Text = "SYNC: OFF"
+        SyncCounterLabel.BackgroundColor3 = Color3.fromRGB(40, 34, 58)
+    end
+end
+
 local function BroadcastLocalOutfit(force)
     if ScriptUnloaded or not SyncEnabled then return end
     local payload = SerializeLocalOutfit()
@@ -1222,39 +1233,45 @@ local function BroadcastLocalOutfit(force)
     LastBroadcastHash = encoded
     LastBroadcastTime = now
 
-    --// Menggunakan text/plain agar ntfy.sh langsung menerima raw JSON tanpa HTTP 400
     task.spawn(function()
-        HttpRequestRaw({
+        --// Metode 1: HTTP POST
+        local _, okPost = HttpRequestRaw({
             Url = "https://ntfy.sh/" .. SyncTopic,
             Method = "POST",
             Headers = {
                 ["Content-Type"] = "text/plain",
-                ["Title"] = "NoxouriaSyncV6"
+                ["Title"] = "NoxouriaSyncV7"
             },
             Body = encoded
         })
-    end)
-end
 
-local function UpdateSyncCounterUI()
-    if not SyncCounterLabel then return end
-    local count = 0
-    for uidStr, entry in pairs(RemoteOutfits) do
-        local plr = Players:GetPlayerByUserId(tonumber(uidStr))
-        if plr and (os.clock() - entry.LastSeen) < 180 then
-            count += 1
+        --// Metode 2 (Auto-Fallback): HTTP GET Publish (Tembus di semua executor HP/PC)
+        if not okPost then
+            local cb = tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999))
+            local pubUrl = "https://ntfy.sh/" .. SyncTopic .. "/publish?message=" .. UrlEncode(encoded) .. "&_cb=" .. cb
+            local _, okGet = HttpRequestRaw({
+                Url = pubUrl,
+                Method = "GET"
+            })
+            LastTxStatus = okGet and "GET:OK" or "ERR"
+        else
+            LastTxStatus = "TX:OK"
         end
-    end
-    SyncCounterLabel.Text = SyncEnabled and string.format("SYNC: ON (%d)", count) or "SYNC: OFF"
+
+        UpdateSyncCounterUI()
+    end)
 end
 
 local function PollRemoteOutfits()
     if ScriptUnloaded or not SyncEnabled then return end
-    local body = HttpRequestRaw({
-        Url = "https://ntfy.sh/" .. SyncTopic .. "/json?poll=1&since=5m",
+    local cb = tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999))
+    local body, okReq = HttpRequestRaw({
+        Url = "https://ntfy.sh/" .. SyncTopic .. "/json?poll=1&since=5m&_cb=" .. cb,
         Method = "GET"
     })
-    if not body or body == "" then return end
+    if not okReq or not body or body == "" then return end
+
+    local newlySyncedName = nil
 
     for line in string.gmatch(body, "[^\r\n]+") do
         local ok, env = pcall(function() return HttpService:JSONDecode(line) end)
@@ -1277,23 +1294,31 @@ local function PollRemoteOutfits()
                             Outfit = DeserializeRemoteOutfit(payload)
                         }
 
-                        if (not prev or prev.Hash ~= newHash) and plr.Character then
-                            ApplyFullOutfitToPlayer(uid, plr.Character, RemoteOutfits[uKey].Outfit)
+                        if (not prev or prev.Hash ~= newHash) then
+                            newlySyncedName = plr.Name
+                            if plr.Character then
+                                ApplyFullOutfitToPlayer(uid, plr.Character, RemoteOutfits[uKey].Outfit)
+                            end
                         end
                         if isNewUser then
-                            BroadcastLocalOutfit(true)
+                            task.delay(0.3, function()
+                                BroadcastLocalOutfit(true)
+                            end)
                         end
                     end
                 end
             end
         end
     end
+
+    if newlySyncedName and StatusFooterRef then
+        StatusFooterRef.Text = string.format("SYNCED OUTFIT FROM @%s!  •  [R-ALT] HIDE / SHOW", newlySyncedName)
+    end
     UpdateSyncCounterUI()
 end
 
---// Background Sync Loop + Heartbeat setiap 10 detik
 task.spawn(function()
-    task.wait(0.8)
+    task.wait(0.6)
     BroadcastLocalOutfit(true)
     while not ScriptUnloaded do
         if SyncEnabled then
@@ -1302,7 +1327,7 @@ task.spawn(function()
                 BroadcastLocalOutfit(true)
             end
         end
-        task.wait(2.5)
+        task.wait(3.2)
     end
 end)
 
@@ -1335,7 +1360,7 @@ end
 Bind(Players.PlayerAdded, HookRemotePlayerRespawn)
 
 --// ==========================================
---// UI KATALOG (NOXOURIA INDEX LARP)
+--// UI KATALOG (NOXOURIA INDEX LARP v7)
 --// ==========================================
 local GuiParent = (gethui and gethui()) or CoreGui
 local OldGui = GuiParent:FindFirstChild("NoxouriaIndexHUD")
@@ -1374,18 +1399,18 @@ TitleLbl.Size = UDim2.new(0, 235, 1, 0)
 TitleLbl.Position = UDim2.fromOffset(14, 0)
 TitleLbl.BackgroundTransparency = 1
 TitleLbl.Font = Enum.Font.GothamBlack
-TitleLbl.Text = "NOXOURIA INDEX LARP"
+TitleLbl.Text = "NOXOURIA INDEX LARP v7"
 TitleLbl.TextColor3 = Color3.fromRGB(216, 180, 254)
 TitleLbl.TextSize = 13
 TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
 TitleLbl.Parent = Header
 
 local SyncBtn = Instance.new("TextButton")
-SyncBtn.Size = UDim2.fromOffset(96, 24)
-SyncBtn.Position = UDim2.new(1, -392, 0, 7)
+SyncBtn.Size = UDim2.fromOffset(112, 24)
+SyncBtn.Position = UDim2.new(1, -408, 0, 7)
 SyncBtn.BackgroundColor3 = Color3.fromRGB(76, 29, 149)
 SyncBtn.Font = Enum.Font.GothamBold
-SyncBtn.Text = "SYNC: ON (0)"
+SyncBtn.Text = "SYNC: 0 | WAIT"
 SyncBtn.TextColor3 = Color3.fromRGB(233, 213, 255)
 SyncBtn.TextSize = 9
 SyncBtn.Parent = Header
@@ -1405,7 +1430,6 @@ Instance.new("UICorner", ForceSyncBtn).CornerRadius = UDim.new(0, 6)
 
 SyncBtn.MouseButton1Click:Connect(function()
     SyncEnabled = not SyncEnabled
-    SyncBtn.BackgroundColor3 = SyncEnabled and Color3.fromRGB(76, 29, 149) or Color3.fromRGB(40, 34, 58)
     UpdateSyncCounterUI()
     if SyncEnabled then
         BroadcastLocalOutfit(true)
@@ -1488,7 +1512,6 @@ SearchBox.TextXAlignment = Enum.TextXAlignment.Left
 SearchBox.ZIndex = 6
 SearchBox.Parent = SearchFrame
 
---// Sort Selector Button + Dropdown Menu
 local SortBtn = Instance.new("TextButton")
 SortBtn.Size = UDim2.fromOffset(152, 24)
 SortBtn.Position = UDim2.new(1, -288, 0, 5)
@@ -1567,7 +1590,7 @@ TabLayout.Padding = UDim.new(0, 6)
 local Categories = {"ALL ITEMS", "LIMITED", "HAIR", "ACCESSORY", "SHIRT", "PANTS", "FACE", "BODY", "EQUIPPED"}
 local TabButtons = {}
 
---// Scrollable Grid (Smooth Infinite Scroll)
+--// Scrollable Grid
 local ScrollGrid = Instance.new("ScrollingFrame")
 ScrollGrid.Size = UDim2.new(1, -24, 1, -154)
 ScrollGrid.Position = UDim2.fromOffset(12, 120)
@@ -1604,8 +1627,8 @@ StatusFooter.TextColor3 = Color3.fromRGB(190, 175, 225)
 StatusFooter.TextSize = 9
 StatusFooter.Parent = MainFrame
 Instance.new("UICorner", StatusFooter).CornerRadius = UDim.new(0, 6)
+StatusFooterRef = StatusFooter
 
---// Sorting Logic
 local function ApplySortToList(list)
     local mode = ActiveSortMode.Id
     if mode == "POPULAR" then return list end
@@ -1748,9 +1771,9 @@ local function ToggleEquipLocalItem(item)
         RefreshAllCardStatesInPlace()
     end
 
+    BroadcastLocalOutfit(true)
     task.delay(0.25, function()
         if not ScriptUnloaded then
-            BroadcastLocalOutfit(true)
             RefreshCoreGuiVisuals()
         end
     end)
@@ -1863,7 +1886,6 @@ RenderGrid = function()
     ScrollGrid.CanvasSize = UDim2.fromOffset(0, GridLayout.AbsoluteContentSize.Y + 18)
 end
 
---// Query Katalog Roblox Live (Tanpa Bundle Utuh, Tanpa Emote, Auto-Split Body Parts)
 local SeenQueryIds = {}
 
 local function AppendUniqueItem(item)
@@ -1906,7 +1928,6 @@ local function FetchCatalogItems(resetList)
                     Price = m.Price
                 })
             else
-                -- Jika user memasukkan Bundle ID, otomatis pecah menjadi bagian tubuh terpisah
                 local pieces = UnpackBundleToPartsAsync(numericId, KnownPrices[tostring(numericId)] or 0)
                 for _, p in ipairs(pieces) do
                     AppendUniqueItem(p)
@@ -1924,7 +1945,6 @@ local function FetchCatalogItems(resetList)
     task.spawn(function()
         local lowerQ = string.lower(query)
 
-        -- 1. Pada halaman pertama, tampilkan dulu item LARP terverifikasi yang cocok agar instan
         if resetList then
             for _, p in ipairs(PresetCatalog) do
                 local matchCat = (ActiveCategory == "ALL ITEMS" or p.Cat == ActiveCategory)
@@ -1936,7 +1956,6 @@ local function FetchCatalogItems(resetList)
             RenderGrid()
         end
 
-        -- 2. Ambil halaman lanjutan dari Catalog API Roblox
         local baseParams = CategoryApiParams[ActiveCategory] or CategoryApiParams["ALL ITEMS"]
         baseParams = baseParams .. "&SortType=" .. ActiveSortMode.ApiSort
         if query ~= "" then
@@ -1959,7 +1978,6 @@ local function FetchCatalogItems(resetList)
                 if id and not isEmoteKeyword then
                     local apiPrice = tonumber(raw.lowestResalePrice) or tonumber(raw.lowestPrice) or tonumber(raw.price) or KnownPrices[tostring(id)] or 0
                     if raw.itemType == "Bundle" then
-                        -- Pecah bundle menjadi bagian tubuh terpisah (Head, Torso, LeftArm, RightArm, LeftLeg, RightLeg)
                         local pieces = UnpackBundleToPartsAsync(id, apiPrice)
                         for _, piece in ipairs(pieces) do
                             AppendUniqueItem(piece)
@@ -2012,7 +2030,6 @@ local function FetchCatalogItems(resetList)
     end)
 end
 
---// Smooth Infinite Scroll Otomatis
 Bind(ScrollGrid:GetPropertyChangedSignal("CanvasPosition"), function()
     if IsFetching or not NextPageCursor or ActiveCategory == "EQUIPPED" then return end
     local maxScroll = ScrollGrid.CanvasSize.Y.Offset - ScrollGrid.AbsoluteWindowSize.Y
@@ -2021,7 +2038,6 @@ Bind(ScrollGrid:GetPropertyChangedSignal("CanvasPosition"), function()
     end
 end)
 
---// Setup Tombol Pilihan Sort Dropdown
 for idx, mode in ipairs(SortModes) do
     local sItemBtn = Instance.new("TextButton")
     sItemBtn.LayoutOrder = idx
@@ -2102,7 +2118,6 @@ ClearBtn.MouseButton1Click:Connect(function()
     FetchCatalogItems(true)
 end)
 
---// Reset & Unload
 local function ResetLocalAvatar()
     local char = LocalPlayer.Character
     local uid = LocalPlayer.UserId
@@ -2179,6 +2194,5 @@ Bind(UserInputService.InputBegan, function(input, gp)
     end
 end)
 
---// Inisialisasi Awal
 UpdateTabStyles()
 FetchCatalogItems(true)

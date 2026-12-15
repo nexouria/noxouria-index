@@ -1,6 +1,5 @@
---// NOXOURIA INDEX LARP (v5)
---// Zero-Hook Safe Client Catalog + Native Inspect Menu Merger (Owned + Price + Total Robux)
---// Zero-Lag RAM Cache + People Card 3D Preview + Multiplayer Script-User Sync
+--// NOXOURIA INDEX LARP (v6)
+--// Zero-Hook Safe Client Catalog + Native Inspect Merger + R6/R15 Body Split + Multi-Sort + Server Sync
 
 if _G.NoxouriaIndexCleanup then pcall(_G.NoxouriaIndexCleanup) end
 if _G.NexouriaCatalogCleanup then pcall(_G.NexouriaCatalogCleanup) end
@@ -37,6 +36,17 @@ local function FormatNumber(n)
     return str
 end
 
+local function FormatCompactRobux(n)
+    n = math.floor(tonumber(n) or 0)
+    if n <= 0 then return "FREE" end
+    if n >= 1000000 then
+        return string.format("R$ %.1fM", n / 1000000):gsub("%.0M", "M")
+    elseif n >= 1000 then
+        return string.format("R$ %.1fK", n / 1000):gsub("%.0K", "K")
+    end
+    return "R$ " .. tostring(n)
+end
+
 --// ==========================================
 --// HTTP & ROBLOX CATALOG API HELPERS
 --// ==========================================
@@ -63,12 +73,12 @@ local function HttpRequestRaw(options)
             return HttpRequestFn(options)
         end)
         if ok and type(res) == "table" and res.StatusCode and res.StatusCode >= 200 and res.StatusCode < 300 then
-            return res.Body
+            return res.Body or ""
         end
     end
     if (not options.Method or options.Method == "GET") then
         local ok2, body = pcall(function()
-            return game:HttpGet(options.Url)
+            return game:HttpGet(options.Url, true)
         end)
         if ok2 and body and body ~= "" then
             return body
@@ -99,8 +109,14 @@ local function FetchJsonFromUrl(url)
 end
 
 --// ==========================================
---// MAPPING KATEGORI & METADATA HARGA ROBUX
+--// MAPPING KATEGORI & FILTER ANTI-EMOTE
 --// ==========================================
+local ExcludedAssetTypes = {
+    [48] = true, [49] = true, [50] = true, [51] = true,
+    [52] = true, [53] = true, [54] = true, [55] = true,
+    [56] = true, [61] = true, [78] = true, -- Animasi & Emote dihapus total
+}
+
 local AssetTypeMap = {
     [2]  = {Cat = "SHIRT",     Kind = "Shirt",     Tag = "T-SHIRT",  Label = "Classic T-Shirt"},
     [8]  = {Cat = "ACCESSORY", Kind = "Accessory", Tag = "HAT",      Label = "Hat"},
@@ -120,72 +136,97 @@ local AssetTypeMap = {
     [45] = {Cat = "ACCESSORY", Kind = "Accessory", Tag = "FRONT",    Label = "Front"},
     [46] = {Cat = "ACCESSORY", Kind = "Accessory", Tag = "BACK",     Label = "Back"},
     [47] = {Cat = "ACCESSORY", Kind = "Accessory", Tag = "WAIST",    Label = "Waist"},
+    [79] = {Cat = "BODY",      Kind = "BodyPart",  Slot = "Head",     Tag = "HEAD",     Label = "Head"},
 }
 
 local CategoryApiParams = {
-    POPULAR   = "Category=1&SortType=2&Limit=30",
-    LIMITED   = "Category=2&SortType=2&Limit=30",
-    HAIR      = "Category=11&Subcategory=20&SortType=2&Limit=30",
-    ACCESSORY = "Category=11&Subcategory=19&SortType=2&Limit=30",
-    SHIRT     = "Category=3&Subcategory=12&SortType=2&Limit=30",
-    PANTS     = "Category=3&Subcategory=14&SortType=2&Limit=30",
-    FACE      = "Category=4&Subcategory=10&SortType=2&Limit=30",
-    BODY      = "Category=4&Subcategory=37&SortType=2&Limit=30",
+    ["ALL ITEMS"] = "Category=1&Limit=30",
+    LIMITED       = "Category=2&Limit=30",
+    HAIR          = "Category=11&Subcategory=20&Limit=30",
+    ACCESSORY     = "Category=11&Subcategory=19&Limit=30",
+    SHIRT         = "Category=3&Subcategory=12&Limit=30",
+    PANTS         = "Category=3&Subcategory=14&Limit=30",
+    FACE          = "Category=4&Subcategory=10&Limit=30",
+    BODY          = "Category=4&Subcategory=37&Limit=30",
 }
 
---// Fallback Harga Estimasi untuk Item Limited / Bundle
+local SortModes = {
+    {Id = "POPULAR",   Label = "POPULAR",          ApiSort = "2"},
+    {Id = "ROBUX_DESC",Label = "ROBUX: HIGH -> LOW", ApiSort = "5"},
+    {Id = "ROBUX_ASC", Label = "ROBUX: LOW -> HIGH", ApiSort = "4"},
+    {Id = "NAME_ASC",  Label = "NAME: A -> Z",     ApiSort = "2"},
+    {Id = "NAME_DESC", Label = "NAME: Z -> A",     ApiSort = "2"},
+}
+local ActiveSortMode = SortModes[1]
+
+--// Estimasi Harga / RAP Item Ikonik LARP
 local KnownPrices = {
-    ["215718515"]  = 950000,    -- Fiery Horns of the Netherworld
-    ["74891470"]   = 520000,    -- Frozen Horns of the Frigid Planes
-    ["1744060292"] = 185000,    -- Black Iron Horns
     ["21070012"]   = 110000000, -- Dominus Empyreus
     ["48545806"]   = 45000000,  -- Dominus Frigidus
     ["138932314"]  = 32000000,  -- Dominus Aureus
     ["96103379"]   = 25000000,  -- Dominus Infernus
-    ["1365767"]    = 2400000,   -- Valkyrie Helm
-    ["1402432199"] = 50000,     -- Violet Valkyrie
-    ["2830437685"] = 680000,    -- Emerald Valkyrie
-    ["124730194"]  = 1150000,   -- Blackvalk
+    ["64444871"]   = 18500000,  -- Dominus Messor
+    ["162067148"]  = 16000000,  -- Dominus Astra
     ["1031429"]    = 14500000,  -- Domino Crown
+    ["250395631"]  = 8500000,   -- Dominus Rex
+    ["527365852"]  = 4200000,   -- Dominus Praefectus
     ["1285307"]    = 2900000,   -- Sparkle Time Fedora
+    ["1365767"]    = 2400000,   -- Valkyrie Helm
+    ["124730194"]  = 1150000,   -- Blackvalk
+    ["215718515"]  = 950000,    -- Fiery Horns of the Netherworld
     ["11748356"]   = 850000,    -- Clockwork's Shades
+    ["1235488"]    = 790000,    -- Clockwork's Headphones
+    ["2830437685"] = 680000,    -- Emerald Valkyrie
+    ["74891470"]   = 520000,    -- Frozen Horns of the Frigid Planes
+    ["1744060292"] = 185000,    -- Black Iron Horns
     ["494291269"]  = 145000,    -- Super Super Happy Face
-    ["192"]        = 17000,     -- Korblox Deathspeaker Bundle
-    ["139607718"]  = 17000,     -- Korblox Right Leg
-    ["201"]        = 31000,     -- Headless Horseman Bundle
+    ["1402432199"] = 50000,     -- Violet Valkyrie
     ["134082579"]  = 31000,     -- Headless Head
+    ["139607718"]  = 17000,     -- Korblox Deathspeaker Right Leg
+    ["139607673"]  = 17000,     -- Korblox Deathspeaker Left Leg
+    ["139607570"]  = 17000,     -- Korblox Deathspeaker Left Arm
+    ["139607625"]  = 17000,     -- Korblox Deathspeaker Right Arm
+    ["139607770"]  = 17000,     -- Korblox Deathspeaker Torso
+    ["139607855"]  = 17000,     -- Korblox Deathspeaker Head
 }
 
+--// Katalog Awal Khusus LARP (Tanpa Bundle Utuh, Semua Pecahan Terpisah)
 local PresetCatalog = {
-    {Id = 215718515,  Name = "Fiery Horns of the Netherworld",    Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",    Price = 950000},
-    {Id = 74891470,   Name = "Frozen Horns of the Frigid Planes", Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",    Price = 520000},
-    {Id = 1744060292, Name = "Black Iron Horns",                  Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",    Price = 185000},
-    {Id = 21070012,   Name = "Dominus Empyreus",                  Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",    Price = 110000000},
-    {Id = 48545806,   Name = "Dominus Frigidus",                  Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",    Price = 45000000},
-    {Id = 138932314,  Name = "Dominus Aureus",                    Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",    Price = 32000000},
-    {Id = 96103379,   Name = "Dominus Infernus",                  Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",    Price = 25000000},
-    {Id = 1365767,    Name = "Valkyrie Helm",                     Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",    Price = 2400000},
-    {Id = 1402432199, Name = "Violet Valkyrie",                   Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",    Price = 50000},
-    {Id = 2830437685, Name = "Emerald Valkyrie",                  Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",    Price = 680000},
-    {Id = 124730194,  Name = "Blackvalk",                         Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",    Price = 1150000},
-    {Id = 1031429,    Name = "Domino Crown",                      Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",    Price = 14500000},
-    {Id = 1285307,    Name = "Sparkle Time Fedora",               Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",    Price = 2900000},
-    {Id = 11748356,   Name = "Clockwork's Shades",                Cat = "LIMITED", Kind = "Accessory", Tag = "FACE ACC", Price = 850000},
-    {Id = 494291269,  Name = "Super Super Happy Face",            Cat = "FACE",    Kind = "Face",      Tag = "FACE",   Price = 145000},
-    {Id = 192,        Name = "Korblox Deathspeaker (Bundle)",     Cat = "BODY",    Kind = "Bundle",    Tag = "BUNDLE", IsBundle = true, Price = 17000},
-    {Id = 201,        Name = "Headless Horseman (Bundle)",        Cat = "BODY",    Kind = "Bundle",    Tag = "BUNDLE", IsBundle = true, Price = 31000},
-    {Id = 139607718,  Name = "Korblox Deathspeaker Right Leg",    Cat = "BODY",    Kind = "BodyPart",  Slot = "RightLeg", Tag = "R-LEG", Price = 17000},
-    {Id = 134082579,  Name = "Headless Head",                     Cat = "BODY",    Kind = "BodyPart",  Slot = "Head",     Tag = "HEAD",  Price = 31000},
+    {Id = 215718515,  Name = "Fiery Horns of the Netherworld",     Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 950000},
+    {Id = 74891470,   Name = "Frozen Horns of the Frigid Planes",  Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 520000},
+    {Id = 1744060292, Name = "Black Iron Horns",                   Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 185000},
+    {Id = 21070012,   Name = "Dominus Empyreus",                   Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 110000000},
+    {Id = 48545806,   Name = "Dominus Frigidus",                   Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 45000000},
+    {Id = 138932314,  Name = "Dominus Aureus",                     Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 32000000},
+    {Id = 96103379,   Name = "Dominus Infernus",                   Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 25000000},
+    {Id = 64444871,   Name = "Dominus Messor",                     Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 18500000},
+    {Id = 162067148,  Name = "Dominus Astra",                      Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 16000000},
+    {Id = 1365767,    Name = "Valkyrie Helm",                      Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 2400000},
+    {Id = 1402432199, Name = "Violet Valkyrie",                    Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 50000},
+    {Id = 2830437685, Name = "Emerald Valkyrie",                   Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 680000},
+    {Id = 124730194,  Name = "Blackvalk",                          Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 1150000},
+    {Id = 1031429,    Name = "Domino Crown",                       Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 14500000},
+    {Id = 1285307,    Name = "Sparkle Time Fedora",                Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 2900000},
+    {Id = 11748356,   Name = "Clockwork's Shades",                 Cat = "LIMITED", Kind = "Accessory", Tag = "FACE ACC", Price = 850000},
+    {Id = 1235488,    Name = "Clockwork's Headphones",             Cat = "LIMITED", Kind = "Accessory", Tag = "HAT",      Price = 790000},
+    {Id = 494291269,  Name = "Super Super Happy Face",             Cat = "FACE",    Kind = "Face",      Tag = "FACE",     Price = 145000},
+    {Id = 134082579,  Name = "Headless Head",                      Cat = "BODY",    Kind = "BodyPart",  Slot = "Head",     Tag = "HEAD",  Price = 31000},
+    {Id = 139607718,  Name = "Korblox Deathspeaker Right Leg",     Cat = "BODY",    Kind = "BodyPart",  Slot = "RightLeg", Tag = "R-LEG", Price = 17000},
+    {Id = 139607673,  Name = "Korblox Deathspeaker Left Leg",      Cat = "BODY",    Kind = "BodyPart",  Slot = "LeftLeg",  Tag = "L-LEG", Price = 17000},
+    {Id = 139607570,  Name = "Korblox Deathspeaker Left Arm",      Cat = "BODY",    Kind = "BodyPart",  Slot = "LeftArm",  Tag = "L-ARM", Price = 17000},
+    {Id = 139607625,  Name = "Korblox Deathspeaker Right Arm",     Cat = "BODY",    Kind = "BodyPart",  Slot = "RightArm", Tag = "R-ARM", Price = 17000},
+    {Id = 139607770,  Name = "Korblox Deathspeaker Torso",         Cat = "BODY",    Kind = "BodyPart",  Slot = "Torso",    Tag = "TORSO", Price = 17000},
+    {Id = 139607855,  Name = "Korblox Deathspeaker Head",          Cat = "BODY",    Kind = "BodyPart",  Slot = "Head",     Tag = "HEAD",  Price = 17000},
 }
 
---// Cache Metadata & Harga Item (Nama, Creator, TypeLabel, Price)
-local ItemMetaCache = {} -- ["Asset_123" / "Bundle_192"] = {Id, Name, Creator, TypeLabel, Price, IsBundle}
+--// Cache Metadata & Harga Item
+local ItemMetaCache = {}
 local MetaFetchLocks = {}
 
-local function GetItemMarketDetailsAsync(id, isBundle)
+local function GetItemMarketDetailsAsync(id)
     id = tonumber(id)
     if not id then return nil end
-    local cacheKey = (isBundle and "Bundle_" or "Asset_") .. tostring(id)
+    local cacheKey = "Asset_" .. tostring(id)
 
     while MetaFetchLocks[cacheKey] do
         task.wait(0.03)
@@ -198,49 +239,32 @@ local function GetItemMarketDetailsAsync(id, isBundle)
 
     local meta = {
         Id = id,
-        Name = (isBundle and "Bundle #" or "Item #") .. tostring(id),
+        Name = "Item #" .. tostring(id),
         Creator = "Roblox",
-        TypeLabel = isBundle and "Bundle" or "Accessory",
+        TypeLabel = "Accessory",
         Price = KnownPrices[tostring(id)] or 0,
-        IsBundle = isBundle == true
+        AssetTypeId = 8
     }
 
-    if isBundle then
-        local ok, bInfo = pcall(function()
-            return AssetService:GetBundleDetailsAsync(id)
-        end)
-        if ok and bInfo then
-            meta.Name = bInfo.Name or meta.Name
-            if bInfo.Creator and bInfo.Creator.Name then
-                meta.Creator = bInfo.Creator.Name
-            end
+    local ok, info = pcall(function()
+        return MarketplaceService:GetProductInfo(id, Enum.InfoType.Asset)
+    end)
+    if ok and info then
+        meta.Name = info.Name or meta.Name
+        meta.AssetTypeId = info.AssetTypeId or 8
+        if info.Creator and info.Creator.Name then
+            meta.Creator = info.Creator.Name
         end
-        local ok2, pInfo = pcall(function()
-            return MarketplaceService:GetProductInfo(id, Enum.InfoType.Bundle)
-        end)
-        if ok2 and pInfo and pInfo.PriceInRobux and pInfo.PriceInRobux > 0 then
-            meta.Price = pInfo.PriceInRobux
+        local mapped = AssetTypeMap[info.AssetTypeId]
+        if mapped and mapped.Label then
+            meta.TypeLabel = mapped.Label
         end
-    else
-        local ok, info = pcall(function()
-            return MarketplaceService:GetProductInfo(id, Enum.InfoType.Asset)
-        end)
-        if ok and info then
-            meta.Name = info.Name or meta.Name
-            if info.Creator and info.Creator.Name then
-                meta.Creator = info.Creator.Name
-            end
-            local mapped = AssetTypeMap[info.AssetTypeId]
-            if mapped and mapped.Label then
-                meta.TypeLabel = mapped.Label
-            end
-            if info.PriceInRobux and info.PriceInRobux > 0 then
-                meta.Price = info.PriceInRobux
-            elseif (info.IsLimited or info.IsLimitedUnique) and meta.Price == 0 then
-                local resale = FetchJsonFromUrl("https://economy.roblox.com/v1/assets/" .. tostring(id) .. "/resale-data")
-                if resale and resale.recentAveragePrice and resale.recentAveragePrice > 0 then
-                    meta.Price = resale.recentAveragePrice
-                end
+        if info.PriceInRobux and info.PriceInRobux > 0 then
+            meta.Price = info.PriceInRobux
+        elseif (info.IsLimited or info.IsLimitedUnique) and meta.Price == 0 then
+            local resale = FetchJsonFromUrl("https://economy.roblox.com/v1/assets/" .. tostring(id) .. "/resale-data")
+            if resale and resale.recentAveragePrice and resale.recentAveragePrice > 0 then
+                meta.Price = resale.recentAveragePrice
             end
         end
     end
@@ -250,32 +274,104 @@ local function GetItemMarketDetailsAsync(id, isBundle)
     return meta
 end
 
---// Pre-warm metadata preset
+--// Pecah Bundle menjadi Bagian Tubuh Individu (Head, Torso, LeftArm, RightArm, LeftLeg, RightLeg)
+local UnpackedBundleCache = {}
+
+local function UnpackBundleToPartsAsync(bundleId, bundlePrice)
+    local bKey = tostring(bundleId)
+    if UnpackedBundleCache[bKey] then
+        return UnpackedBundleCache[bKey]
+    end
+
+    local pieces = {}
+    if bundleId == 201 then
+        table.insert(pieces, {
+            Id = 134082579,
+            Name = "Headless Head",
+            Cat = "BODY",
+            Kind = "BodyPart",
+            Slot = "Head",
+            Tag = "HEAD",
+            Price = bundlePrice or 31000
+        })
+        UnpackedBundleCache[bKey] = pieces
+        return pieces
+    end
+
+    local ok, details = pcall(function()
+        return AssetService:GetBundleDetailsAsync(bundleId)
+    end)
+    if ok and details and details.Items then
+        local partCount = 0
+        for _, bItem in ipairs(details.Items) do
+            if bItem.Type == "Asset" then
+                local m = GetItemMarketDetailsAsync(bItem.Id)
+                if m and not ExcludedAssetTypes[m.AssetTypeId] then
+                    local mapped = AssetTypeMap[m.AssetTypeId]
+                    if mapped then
+                        partCount += 1
+                        table.insert(pieces, {
+                            Id = bItem.Id,
+                            Name = m.Name,
+                            Cat = mapped.Cat,
+                            Kind = mapped.Kind,
+                            Slot = mapped.Slot,
+                            Tag = mapped.Tag,
+                            Price = (m.Price and m.Price > 0) and m.Price or (bundlePrice or 0)
+                        })
+                    end
+                end
+            end
+        end
+    end
+
+    UnpackedBundleCache[bKey] = pieces
+    return pieces
+end
+
+--// Pre-load pecahan Korblox Deathwalker & metadata preset di background
 task.spawn(function()
+    -- Cari & pecahkan Korblox Deathwalker secara otomatis agar Head & Limbs-nya tersedia
+    local dwRes = FetchJsonFromUrl("https://catalog.roblox.com/v1/search/items/details?Category=4&Keyword=" .. UrlEncode("Korblox Deathwalker") .. "&Limit=10")
+    if dwRes and type(dwRes.data) == "table" then
+        for _, raw in ipairs(dwRes.data) do
+            if raw.itemType == "Bundle" and raw.id then
+                local parts = UnpackBundleToPartsAsync(tonumber(raw.id), tonumber(raw.price) or 29000)
+                for _, p in ipairs(parts) do
+                    KnownPrices[tostring(p.Id)] = p.Price
+                    local exists = false
+                    for _, ex in ipairs(PresetCatalog) do
+                        if ex.Id == p.Id then exists = true break end
+                    end
+                    if not exists then
+                        table.insert(PresetCatalog, p)
+                    end
+                end
+            end
+        end
+    end
+
     for _, item in ipairs(PresetCatalog) do
         if ScriptUnloaded then break end
-        local m = GetItemMarketDetailsAsync(item.Id, item.IsBundle)
+        local m = GetItemMarketDetailsAsync(item.Id)
         if m then
             item.Name = m.Name
-            item.Creator = m.Creator
-            item.TypeLabel = m.TypeLabel
             if m.Price > 0 then item.Price = m.Price end
         end
-        task.wait(0.05)
+        task.wait(0.04)
     end
 end)
 
 local CurrentItems = {}
 local NextPageCursor = nil
 local IsFetching = false
-local ActiveCategory = "POPULAR"
+local ActiveCategory = "ALL ITEMS"
 
 --// ==========================================
 --// RAM ASSET CACHE (ANTI-LAG SPIKE)
 --// ==========================================
 local AssetCache = {}
 local FetchingLocks = {}
-local BundleCache = {}
 
 local function GetCachedAssetAsync(assetId)
     local key = tostring(assetId)
@@ -301,7 +397,7 @@ local function GetCachedAssetAsync(assetId)
 end
 
 --// ==========================================
---// STATE AVATAR (LOKAL & TEMAN SYNC)
+--// STATE AVATAR (LOKAL & MULTIPLAYER SYNC)
 --// ==========================================
 local function CreateEmptyOutfitState()
     return {
@@ -309,8 +405,7 @@ local function CreateEmptyOutfitState()
         Shirt = nil,
         Pants = nil,
         Face = nil,
-        BodyParts = {},
-        Bundles = {}
+        BodyParts = {}
     }
 end
 
@@ -321,7 +416,7 @@ local PendingTokens = {}
 
 local SyncEnabled = true
 local CoreGuiMirrorEnabled = true
-local SyncTopic = "noxouria_index_v5_" .. tostring(game.PlaceId) .. "_" .. tostring(game.JobId)
+local SyncTopic = "noxouria_larp_v6_" .. tostring(game.PlaceId) .. "_" .. tostring(game.JobId)
 
 local function CaptureUserBackup(userId, char)
     local uKey = tostring(userId)
@@ -330,6 +425,7 @@ local function CaptureUserBackup(userId, char)
     local pants = char:FindFirstChildOfClass("Pants")
     local head = char:FindFirstChild("Head")
     local face = head and head:FindFirstChildOfClass("Decal")
+    local headMesh = head and head:FindFirstChildOfClass("SpecialMesh")
 
     local r6Meshes = {}
     for _, obj in ipairs(char:GetChildren()) do
@@ -343,6 +439,7 @@ local function CaptureUserBackup(userId, char)
         PantsTemplate = pants and pants.PantsTemplate or "",
         FaceTexture = face and face.Texture or "rbxasset://textures/face.png",
         HeadTransparency = head and head.Transparency or 0,
+        HeadMesh = headMesh and headMesh:Clone() or nil,
         R6Meshes = r6Meshes
     }
 end
@@ -359,7 +456,7 @@ local function IsOpValid(k, token)
 end
 
 --// ==========================================
---// ENGINE VISUAL CHARACTER (R6 & R15)
+--// ENGINE VISUAL CHARACTER (R6 & R15 + HEADS)
 --// ==========================================
 local function RemoveAccessoryFromChar(char, assetId)
     if not char then return end
@@ -511,6 +608,7 @@ local function ApplyFaceAsync(userId, char, assetId)
         local decal = loaded:IsA("Decal") and loaded or loaded:FindFirstChildOfClass("Decal")
         if decal then
             face.Texture = decal.Texture
+            face.Transparency = 0
         end
         loaded:Destroy()
     end)
@@ -541,6 +639,7 @@ local function ApplyBodyPartAsync(userId, char, slot, assetId)
     if not hum then return end
     local opKey, token = NextOpToken(userId, "body_" .. slot)
 
+    --// Reset atau Headless khusus untuk slot Head
     if slot == "Head" then
         local head = char:FindFirstChild("Head")
         if head then
@@ -554,6 +653,17 @@ local function ApplyBodyPartAsync(userId, char, slot, assetId)
                 head.Transparency = backup and backup.HeadTransparency or 0
                 for _, d in ipairs(head:GetChildren()) do
                     if d:IsA("Decal") then d.Transparency = 0 end
+                end
+                if hum.RigType == Enum.HumanoidRigType.R6 then
+                    local oldMesh = head:FindFirstChildOfClass("SpecialMesh")
+                    if oldMesh then oldMesh:Destroy() end
+                    if backup and backup.HeadMesh then
+                        backup.HeadMesh:Clone().Parent = head
+                    else
+                        local defMesh = Instance.new("SpecialMesh", head)
+                        defMesh.MeshType = Enum.MeshType.Head
+                        defMesh.Scale = Vector3.new(1.25, 1.25, 1.25)
+                    end
                 end
                 return
             end
@@ -590,7 +700,7 @@ local function ApplyBodyPartAsync(userId, char, slot, assetId)
             local r15Folder = container:FindFirstChild("R15ArtistIntent") or container:FindFirstChild("R15Fixed") or container
             local validNames = SlotToR15Names[slot] or {}
             for _, partName in ipairs(validNames) do
-                local meshPart = r15Folder:FindFirstChild(partName)
+                local meshPart = r15Folder:FindFirstChild(partName) or r15Folder:FindFirstChildWhichIsA("MeshPart", true)
                 local bodyEnum = Enum.BodyPartR15[partName]
                 if meshPart and meshPart:IsA("MeshPart") and bodyEnum then
                     local clonePart = meshPart:Clone()
@@ -599,6 +709,7 @@ local function ApplyBodyPartAsync(userId, char, slot, assetId)
             end
             pcall(function() hum:BuildRigFromAttachments() end)
         else
+            --// Dukungan R6 (CharacterMesh & 3D Sculped Head seperti Korblox Deathwalker Head)
             local r6Folder = container:FindFirstChild("R6") or container
             local bpEnum = SlotToR6BodyPartEnum[slot]
             if bpEnum then
@@ -608,77 +719,44 @@ local function ApplyBodyPartAsync(userId, char, slot, assetId)
                     end
                 end
             end
+
+            local appliedR6Head = false
             for _, obj in ipairs(r6Folder:GetDescendants()) do
                 if obj:IsA("CharacterMesh") then
                     obj:Clone().Parent = char
                 elseif slot == "Head" and obj:IsA("SpecialMesh") then
                     local head = char:FindFirstChild("Head")
                     if head then
+                        head.Transparency = 0
                         local oldMesh = head:FindFirstChildOfClass("SpecialMesh")
                         if oldMesh then oldMesh:Destroy() end
                         obj:Clone().Parent = head
+                        appliedR6Head = true
+                    end
+                end
+            end
+
+            --// Jika Head modern (R15 MeshPart saja), konversi ke SpecialMesh di R6
+            if slot == "Head" and not appliedR6Head then
+                local meshPart = container:FindFirstChild("Head", true) or container:FindFirstChildWhichIsA("MeshPart", true)
+                local head = char:FindFirstChild("Head")
+                if meshPart and meshPart:IsA("MeshPart") and head then
+                    head.Transparency = 0
+                    local oldMesh = head:FindFirstChildOfClass("SpecialMesh")
+                    if oldMesh then oldMesh:Destroy() end
+                    local sm = Instance.new("SpecialMesh")
+                    sm.MeshType = Enum.MeshType.FileMesh
+                    sm.MeshId = meshPart.MeshId
+                    sm.TextureId = meshPart.TextureID
+                    sm.Scale = Vector3.new(1, 1, 1)
+                    sm.Parent = head
+                    for _, d in ipairs(head:GetChildren()) do
+                        if d:IsA("Decal") then d.Transparency = 1 end
                     end
                 end
             end
         end
         container:Destroy()
-    end)
-end
-
-local function ResolveBundleAssetsAsync(bundleId)
-    local bKey = tostring(bundleId)
-    if BundleCache[bKey] then return BundleCache[bKey] end
-
-    if bundleId == 201 then
-        BundleCache[bKey] = {{Id = 134082579, Kind = "BodyPart", Slot = "Head"}}
-        return BundleCache[bKey]
-    end
-
-    local resolved = {}
-    local ok, details = pcall(function()
-        return AssetService:GetBundleDetailsAsync(bundleId)
-    end)
-    if ok and details and details.Items then
-        for _, bItem in ipairs(details.Items) do
-            if bItem.Type == "Asset" then
-                local infoOk, info = pcall(function()
-                    return MarketplaceService:GetProductInfo(bItem.Id, Enum.InfoType.Asset)
-                end)
-                if infoOk and info then
-                    local mapped = AssetTypeMap[info.AssetTypeId]
-                    if mapped then
-                        table.insert(resolved, {
-                            Id = bItem.Id,
-                            Kind = mapped.Kind,
-                            Slot = mapped.Slot
-                        })
-                    end
-                end
-            end
-        end
-    end
-    BundleCache[bKey] = resolved
-    return resolved
-end
-
-local function ApplyBundleAsync(userId, char, bundleId, equipState)
-    if not char then return end
-    task.spawn(function()
-        local items = ResolveBundleAssetsAsync(bundleId)
-        for _, sub in ipairs(items) do
-            if ScriptUnloaded or not char.Parent then return end
-            if sub.Kind == "BodyPart" and sub.Slot then
-                ApplyBodyPartAsync(userId, char, sub.Slot, equipState and sub.Id or nil)
-            elseif sub.Kind == "Face" then
-                ApplyFaceAsync(userId, char, equipState and sub.Id or nil)
-            elseif sub.Kind == "Accessory" then
-                if equipState then
-                    ApplyAccessoryAsync(userId, char, sub.Id)
-                else
-                    RemoveAccessoryFromChar(char, sub.Id)
-                end
-            end
-        end
     end)
 end
 
@@ -707,9 +785,6 @@ local function ApplyFullOutfitToPlayer(userId, char, outfitState)
         local bItem = outfitState.BodyParts[slot]
         ApplyBodyPartAsync(userId, char, slot, bItem and bItem.Id or nil)
     end
-    for _, bun in pairs(outfitState.Bundles) do
-        ApplyBundleAsync(userId, char, bun.Id, true)
-    end
 end
 
 --// ==========================================
@@ -734,7 +809,6 @@ local function FlattenScriptOutfitList(outfit)
     if outfit.Pants then table.insert(list, outfit.Pants) end
     if outfit.Face then table.insert(list, outfit.Face) end
     for _, v in pairs(outfit.BodyParts) do table.insert(list, v) end
-    for _, v in pairs(outfit.Bundles) do table.insert(list, v) end
     return list
 end
 
@@ -794,7 +868,6 @@ local function UpdatePeopleCardViewport(imgLabel, targetPlayer)
     end
 end
 
---// Helper: Buat Baris Item Gaya Asli Roblox Inspect Menu ("Owned • R$ Price")
 local function CreateNativeInspectRow(parentContainer, layoutOrder, itemMeta)
     local row = Instance.new("Frame")
     row.Name = "NoxouriaInjectedInspectRow_" .. tostring(itemMeta.Id)
@@ -804,7 +877,6 @@ local function CreateNativeInspectRow(parentContainer, layoutOrder, itemMeta)
     row.BorderSizePixel = 0
     row.Parent = parentContainer
 
-    --// Kotak Thumbnail Kiri (70x70)
     local thumbBox = Instance.new("Frame")
     thumbBox.Size = UDim2.fromOffset(70, 70)
     thumbBox.Position = UDim2.fromOffset(0, 2)
@@ -819,14 +891,9 @@ local function CreateNativeInspectRow(parentContainer, layoutOrder, itemMeta)
     thumbImg.Position = UDim2.fromOffset(3, 3)
     thumbImg.BackgroundTransparency = 1
     thumbImg.ScaleType = Enum.ScaleType.Fit
-    if itemMeta.IsBundle then
-        thumbImg.Image = string.format("rbxthumb://type=BundleThumbnail&id=%d&w=150&h=150", itemMeta.Id)
-    else
-        thumbImg.Image = string.format("rbxthumb://type=Asset&id=%d&w=150&h=150", itemMeta.Id)
-    end
+    thumbImg.Image = string.format("rbxthumb://type=Asset&id=%d&w=150&h=150", itemMeta.Id)
     thumbImg.Parent = thumbBox
 
-    --// Teks Kanan (Nama, Kategori • Creator, Owned • Price Robux)
     local infoHolder = Instance.new("Frame")
     infoHolder.Size = UDim2.new(1, -84, 1, 0)
     infoHolder.Position = UDim2.fromOffset(84, 0)
@@ -875,9 +942,7 @@ local function CreateNativeInspectRow(parentContainer, layoutOrder, itemMeta)
     return row
 end
 
---// State Cache untuk Inspect Menu Merger
 local LastInspectSignature = ""
-local NativeOriginalCache = {} -- [inspectRoot] = {OrigCount, OrigRobux, NativeIds = {[id]=true}}
 
 local function CleanupInjectedInspectUI(inspectRoot)
     if not inspectRoot then return end
@@ -895,7 +960,6 @@ local function SyncInspectAvatarMenu(robloxGui)
         return
     end
 
-    -- 1. Deteksi Pemain yang Sedang Di-Inspect dari Judul "<Name>'s Avatar"
     local targetPlayer = nil
     local totalItemsLabel = nil
     local totalRobuxLabel = nil
@@ -915,7 +979,6 @@ local function SyncInspectAvatarMenu(robloxGui)
 
             if string.find(txt, "Total (", 1, true) then
                 totalItemsLabel = desc
-                -- Cari sibling TextLabel angka Robux di baris header Total
                 if desc.Parent then
                     for _, sib in ipairs(desc.Parent:GetChildren()) do
                         if sib ~= desc and sib:IsA("TextLabel") then
@@ -945,7 +1008,6 @@ local function SyncInspectAvatarMenu(robloxGui)
         return
     end
 
-    -- 2. Sinkronkan Model 3D Avatar di ViewportFrame Inspect
     for _, desc in ipairs(inspectRoot:GetDescendants()) do
         if desc:IsA("ViewportFrame") then
             desc.Ambient = Color3.fromRGB(190, 190, 200)
@@ -960,7 +1022,6 @@ local function SyncInspectAvatarMenu(robloxGui)
         end
     end
 
-    -- 3. Temukan Container Daftar Item Asli di Inspect Menu
     local listContainer = nil
     local nativeRows = {}
 
@@ -969,7 +1030,6 @@ local function SyncInspectAvatarMenu(robloxGui)
             local img = desc.Image or ""
             local assetIdStr = string.match(img, "rbxthumb://type=Asset&id=(%d+)")
             if assetIdStr and desc.AbsoluteSize.X >= 45 and desc.AbsoluteSize.X <= 110 then
-                -- Naik ke ancestor baris item yang berada di dalam container list
                 local rowCandidate = desc.Parent
                 while rowCandidate and rowCandidate.Parent and rowCandidate.Parent ~= inspectRoot do
                     local parentLayout = rowCandidate.Parent:FindFirstChildOfClass("UIListLayout") or rowCandidate.Parent:FindFirstChildOfClass("UIGridLayout")
@@ -984,7 +1044,6 @@ local function SyncInspectAvatarMenu(robloxGui)
         end
     end
 
-    -- 4. Hitung Item Asli + Harga Asli & Gabungkan dengan Item Script
     task.spawn(function()
         if ScriptUnloaded or not inspectRoot.Parent then return end
 
@@ -997,11 +1056,10 @@ local function SyncInspectAvatarMenu(robloxGui)
             if aid and not seenIds[aid] then
                 seenIds[aid] = true
                 origCount += 1
-                local meta = GetItemMarketDetailsAsync(aid, false)
+                local meta = GetItemMarketDetailsAsync(aid)
                 local price = meta and meta.Price or 0
                 origRobux += price
 
-                -- Tampilkan juga harga Robux pada baris item asli ("Owned • R$ ...")
                 for _, lbl in ipairs(nEntry.Row:GetDescendants()) do
                     if lbl:IsA("TextLabel") and (lbl.Text == "Owned" or string.sub(lbl.Text, 1, 8) == "Owned  •") then
                         lbl.Text = (price > 0) and ("Owned  •  R$ " .. FormatNumber(price)) or "Owned  •  Free"
@@ -1018,7 +1076,7 @@ local function SyncInspectAvatarMenu(robloxGui)
             if not seenIds[sItem.Id] then
                 seenIds[sItem.Id] = true
                 scriptCount += 1
-                local meta = GetItemMarketDetailsAsync(sItem.Id, sItem.IsBundle or sItem.Kind == "Bundle")
+                local meta = GetItemMarketDetailsAsync(sItem.Id)
                 if meta then
                     if sItem.Price and sItem.Price > 0 and meta.Price == 0 then
                         meta.Price = sItem.Price
@@ -1032,7 +1090,6 @@ local function SyncInspectAvatarMenu(robloxGui)
         local combinedCount = origCount + scriptCount
         local combinedRobux = origRobux + scriptRobux
 
-        -- Update Header "Total (X items) • R$ Y"
         if totalItemsLabel and totalItemsLabel.Parent then
             if totalRobuxLabel and totalRobuxLabel.Parent then
                 totalItemsLabel.Text = string.format("Total (%d items)", combinedCount)
@@ -1042,7 +1099,6 @@ local function SyncInspectAvatarMenu(robloxGui)
             end
         end
 
-        -- Inject Baris Item Script ke Daftar Inspect (Tanpa Duplikat)
         if listContainer and listContainer.Parent then
             local wantedMap = {}
             for idx, meta in ipairs(resolvedScriptMetas) do
@@ -1071,7 +1127,6 @@ local function RefreshCoreGuiVisuals()
     local robloxGui = CoreGui:FindFirstChild("RobloxGui")
     if not robloxGui then return end
 
-    -- 1. Kartu Pemain di Escape -> People -> In this server
     for _, desc in ipairs(robloxGui:GetDescendants()) do
         if desc:IsA("ImageLabel") and desc.Visible and desc.AbsoluteSize.X >= 60 then
             local img = desc.Image or ""
@@ -1088,7 +1143,6 @@ local function RefreshCoreGuiVisuals()
         end
     end
 
-    -- 2. Menu Inspect Avatar (Gabungan Original + Script Items + Owned + Harga & Total Robux)
     SyncInspectAvatarMenu(robloxGui)
 end
 
@@ -1100,10 +1154,11 @@ task.spawn(function()
 end)
 
 --// ==========================================
---// MULTIPLAYER SYNC SESAMA PENGGUNA SCRIPT
+--// MULTIPLAYER SYNC (TANPA PERLU ADD FRIEND)
 --// ==========================================
 local SyncCounterLabel = nil
 local LastBroadcastHash = ""
+local LastBroadcastTime = 0
 
 local function SerializeLocalOutfit()
     local accList = {}
@@ -1114,10 +1169,6 @@ local function SerializeLocalOutfit()
     for slot, bp in pairs(LocalOutfit.BodyParts) do
         bodyMap[slot] = bp.Id
     end
-    local bunList = {}
-    for _, bun in pairs(LocalOutfit.Bundles) do
-        table.insert(bunList, bun.Id)
-    end
 
     return {
         uid = LocalPlayer.UserId,
@@ -1125,8 +1176,7 @@ local function SerializeLocalOutfit()
         shirt = LocalOutfit.Shirt and LocalOutfit.Shirt.Id or nil,
         pants = LocalOutfit.Pants and LocalOutfit.Pants.Id or nil,
         face = LocalOutfit.Face and LocalOutfit.Face.Id or nil,
-        body = bodyMap,
-        bundles = bunList
+        body = bodyMap
     }
 end
 
@@ -1157,14 +1207,6 @@ local function DeserializeRemoteOutfit(payload)
             end
         end
     end
-    if type(payload.bundles) == "table" then
-        for _, bId in ipairs(payload.bundles) do
-            local id = tonumber(bId)
-            if id then
-                st.Bundles[tostring(id)] = {Id = id, Kind = "Bundle", IsBundle = true}
-            end
-        end
-    end
     return st
 end
 
@@ -1172,16 +1214,22 @@ local function BroadcastLocalOutfit(force)
     if ScriptUnloaded or not SyncEnabled then return end
     local payload = SerializeLocalOutfit()
     local encoded = HttpService:JSONEncode(payload)
-    if not force and encoded == LastBroadcastHash then return end
-    LastBroadcastHash = encoded
+    local now = os.clock()
 
+    if not force and encoded == LastBroadcastHash and (now - LastBroadcastTime) < 10 then
+        return
+    end
+    LastBroadcastHash = encoded
+    LastBroadcastTime = now
+
+    --// Menggunakan text/plain agar ntfy.sh langsung menerima raw JSON tanpa HTTP 400
     task.spawn(function()
         HttpRequestRaw({
             Url = "https://ntfy.sh/" .. SyncTopic,
             Method = "POST",
             Headers = {
-                ["Content-Type"] = "application/json",
-                ["Title"] = "NoxouriaIndexSync"
+                ["Content-Type"] = "text/plain",
+                ["Title"] = "NoxouriaSyncV6"
             },
             Body = encoded
         })
@@ -1193,17 +1241,17 @@ local function UpdateSyncCounterUI()
     local count = 0
     for uidStr, entry in pairs(RemoteOutfits) do
         local plr = Players:GetPlayerByUserId(tonumber(uidStr))
-        if plr and (os.clock() - entry.LastSeen) < 90 then
+        if plr and (os.clock() - entry.LastSeen) < 180 then
             count += 1
         end
     end
-    SyncCounterLabel.Text = SyncEnabled and string.format("SYNC: ON (%d USERS)", count) or "SYNC: OFF"
+    SyncCounterLabel.Text = SyncEnabled and string.format("SYNC: ON (%d)", count) or "SYNC: OFF"
 end
 
 local function PollRemoteOutfits()
     if ScriptUnloaded or not SyncEnabled then return end
     local body = HttpRequestRaw({
-        Url = "https://ntfy.sh/" .. SyncTopic .. "/json?poll=1&since=45s",
+        Url = "https://ntfy.sh/" .. SyncTopic .. "/json?poll=1&since=5m",
         Method = "GET"
     })
     if not body or body == "" then return end
@@ -1243,14 +1291,18 @@ local function PollRemoteOutfits()
     UpdateSyncCounterUI()
 end
 
+--// Background Sync Loop + Heartbeat setiap 10 detik
 task.spawn(function()
-    task.wait(1)
+    task.wait(0.8)
     BroadcastLocalOutfit(true)
     while not ScriptUnloaded do
         if SyncEnabled then
             pcall(PollRemoteOutfits)
+            if (os.clock() - LastBroadcastTime) >= 10 then
+                BroadcastLocalOutfit(true)
+            end
         end
-        task.wait(2.8)
+        task.wait(2.5)
     end
 end)
 
@@ -1297,8 +1349,8 @@ ScreenGui.Parent = GuiParent
 
 local MainFrame = Instance.new("Frame")
 MainFrame.Name = "CatalogWindow"
-MainFrame.Size = UDim2.fromOffset(700, 480)
-MainFrame.Position = UDim2.new(0.5, -350, 0.5, -240)
+MainFrame.Size = UDim2.fromOffset(720, 500)
+MainFrame.Position = UDim2.new(0.5, -360, 0.5, -250)
 MainFrame.BackgroundColor3 = Color3.fromRGB(14, 11, 24)
 MainFrame.BackgroundTransparency = 0.03
 MainFrame.BorderSizePixel = 0
@@ -1318,7 +1370,7 @@ Header.Parent = MainFrame
 Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 10)
 
 local TitleLbl = Instance.new("TextLabel")
-TitleLbl.Size = UDim2.new(0, 245, 1, 0)
+TitleLbl.Size = UDim2.new(0, 235, 1, 0)
 TitleLbl.Position = UDim2.fromOffset(14, 0)
 TitleLbl.BackgroundTransparency = 1
 TitleLbl.Font = Enum.Font.GothamBlack
@@ -1329,16 +1381,27 @@ TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
 TitleLbl.Parent = Header
 
 local SyncBtn = Instance.new("TextButton")
-SyncBtn.Size = UDim2.fromOffset(122, 24)
-SyncBtn.Position = UDim2.new(1, -384, 0, 7)
+SyncBtn.Size = UDim2.fromOffset(96, 24)
+SyncBtn.Position = UDim2.new(1, -392, 0, 7)
 SyncBtn.BackgroundColor3 = Color3.fromRGB(76, 29, 149)
 SyncBtn.Font = Enum.Font.GothamBold
-SyncBtn.Text = "SYNC: ON (0 USERS)"
+SyncBtn.Text = "SYNC: ON (0)"
 SyncBtn.TextColor3 = Color3.fromRGB(233, 213, 255)
 SyncBtn.TextSize = 9
 SyncBtn.Parent = Header
 Instance.new("UICorner", SyncBtn).CornerRadius = UDim.new(0, 6)
 SyncCounterLabel = SyncBtn
+
+local ForceSyncBtn = Instance.new("TextButton")
+ForceSyncBtn.Size = UDim2.fromOffset(26, 24)
+ForceSyncBtn.Position = UDim2.new(1, -292, 0, 7)
+ForceSyncBtn.BackgroundColor3 = Color3.fromRGB(91, 33, 182)
+ForceSyncBtn.Font = Enum.Font.GothamBlack
+ForceSyncBtn.Text = "↻"
+ForceSyncBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ForceSyncBtn.TextSize = 12
+ForceSyncBtn.Parent = Header
+Instance.new("UICorner", ForceSyncBtn).CornerRadius = UDim.new(0, 6)
 
 SyncBtn.MouseButton1Click:Connect(function()
     SyncEnabled = not SyncEnabled
@@ -1346,15 +1409,23 @@ SyncBtn.MouseButton1Click:Connect(function()
     UpdateSyncCounterUI()
     if SyncEnabled then
         BroadcastLocalOutfit(true)
+        task.spawn(PollRemoteOutfits)
+    end
+end)
+
+ForceSyncBtn.MouseButton1Click:Connect(function()
+    if SyncEnabled then
+        BroadcastLocalOutfit(true)
+        task.spawn(PollRemoteOutfits)
     end
 end)
 
 local MirrorBtn = Instance.new("TextButton")
-MirrorBtn.Size = UDim2.fromOffset(92, 24)
-MirrorBtn.Position = UDim2.new(1, -256, 0, 7)
+MirrorBtn.Size = UDim2.fromOffset(90, 24)
+MirrorBtn.Position = UDim2.new(1, -260, 0, 7)
 MirrorBtn.BackgroundColor3 = Color3.fromRGB(107, 33, 168)
 MirrorBtn.Font = Enum.Font.GothamBold
-MirrorBtn.Text = "PEOPLE: ON"
+MirrorBtn.Text = "INSPECT: ON"
 MirrorBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 MirrorBtn.TextSize = 9
 MirrorBtn.Parent = Header
@@ -1362,14 +1433,14 @@ Instance.new("UICorner", MirrorBtn).CornerRadius = UDim.new(0, 6)
 
 MirrorBtn.MouseButton1Click:Connect(function()
     CoreGuiMirrorEnabled = not CoreGuiMirrorEnabled
-    MirrorBtn.Text = CoreGuiMirrorEnabled and "PEOPLE: ON" or "PEOPLE: OFF"
+    MirrorBtn.Text = CoreGuiMirrorEnabled and "INSPECT: ON" or "INSPECT: OFF"
     MirrorBtn.BackgroundColor3 = CoreGuiMirrorEnabled and Color3.fromRGB(107, 33, 168) or Color3.fromRGB(40, 34, 58)
     RefreshCoreGuiVisuals()
 end)
 
 local ResetBtn = Instance.new("TextButton")
-ResetBtn.Size = UDim2.fromOffset(84, 24)
-ResetBtn.Position = UDim2.new(1, -158, 0, 7)
+ResetBtn.Size = UDim2.fromOffset(82, 24)
+ResetBtn.Position = UDim2.new(1, -162, 0, 7)
 ResetBtn.BackgroundColor3 = Color3.fromRGB(59, 30, 102)
 ResetBtn.Font = Enum.Font.GothamBold
 ResetBtn.Text = "RESET ALL"
@@ -1379,8 +1450,8 @@ ResetBtn.Parent = Header
 Instance.new("UICorner", ResetBtn).CornerRadius = UDim.new(0, 6)
 
 local UnloadBtn = Instance.new("TextButton")
-UnloadBtn.Size = UDim2.fromOffset(62, 24)
-UnloadBtn.Position = UDim2.new(1, -68, 0, 7)
+UnloadBtn.Size = UDim2.fromOffset(64, 24)
+UnloadBtn.Position = UDim2.new(1, -72, 0, 7)
 UnloadBtn.BackgroundColor3 = Color3.fromRGB(153, 27, 27)
 UnloadBtn.Font = Enum.Font.GothamBlack
 UnloadBtn.Text = "UNLOAD"
@@ -1389,12 +1460,13 @@ UnloadBtn.TextSize = 9
 UnloadBtn.Parent = Header
 Instance.new("UICorner", UnloadBtn).CornerRadius = UDim.new(0, 6)
 
---// Search Bar
+--// Search & Sort Bar
 local SearchFrame = Instance.new("Frame")
-SearchFrame.Size = UDim2.new(1, -24, 0, 32)
+SearchFrame.Size = UDim2.new(1, -24, 0, 34)
 SearchFrame.Position = UDim2.fromOffset(12, 46)
 SearchFrame.BackgroundColor3 = Color3.fromRGB(22, 17, 38)
 SearchFrame.BorderSizePixel = 0
+SearchFrame.ZIndex = 5
 SearchFrame.Parent = MainFrame
 Instance.new("UICorner", SearchFrame).CornerRadius = UDim.new(0, 7)
 local sStroke = Instance.new("UIStroke", SearchFrame)
@@ -1402,61 +1474,103 @@ sStroke.Color = Color3.fromRGB(76, 45, 128)
 sStroke.Thickness = 1
 
 local SearchBox = Instance.new("TextBox")
-SearchBox.Size = UDim2.new(1, -148, 1, 0)
+SearchBox.Size = UDim2.new(1, -304, 1, 0)
 SearchBox.Position = UDim2.fromOffset(10, 0)
 SearchBox.BackgroundTransparency = 1
 SearchBox.Font = Enum.Font.Gotham
-SearchBox.PlaceholderText = "Cari semua item Roblox (cth: ice valkyrie, dominus, black hair, katana) atau Asset ID..."
+SearchBox.PlaceholderText = "Cari item LARP / pecahan tubuh (cth: korblox deathwalker, frozen horns, dominus)..."
 SearchBox.PlaceholderColor3 = Color3.fromRGB(130, 118, 160)
 SearchBox.Text = ""
 SearchBox.TextColor3 = Color3.fromRGB(245, 240, 255)
 SearchBox.TextSize = 11
 SearchBox.ClearTextOnFocus = false
 SearchBox.TextXAlignment = Enum.TextXAlignment.Left
+SearchBox.ZIndex = 6
 SearchBox.Parent = SearchFrame
+
+--// Sort Selector Button + Dropdown Menu
+local SortBtn = Instance.new("TextButton")
+SortBtn.Size = UDim2.fromOffset(152, 24)
+SortBtn.Position = UDim2.new(1, -288, 0, 5)
+SortBtn.BackgroundColor3 = Color3.fromRGB(46, 26, 78)
+SortBtn.Font = Enum.Font.GothamBold
+SortBtn.Text = "SORT: POPULAR ▾"
+SortBtn.TextColor3 = Color3.fromRGB(233, 213, 255)
+SortBtn.TextSize = 9
+SortBtn.ZIndex = 6
+SortBtn.Parent = SearchFrame
+Instance.new("UICorner", SortBtn).CornerRadius = UDim.new(0, 5)
+
+local SortMenu = Instance.new("Frame")
+SortMenu.Name = "SortDropdown"
+SortMenu.Size = UDim2.fromOffset(162, #SortModes * 26 + 8)
+SortMenu.Position = UDim2.new(1, -300, 0, 82)
+SortMenu.BackgroundColor3 = Color3.fromRGB(24, 18, 44)
+SortMenu.BorderSizePixel = 0
+SortMenu.Visible = false
+SortMenu.ZIndex = 20
+SortMenu.Parent = MainFrame
+Instance.new("UICorner", SortMenu).CornerRadius = UDim.new(0, 7)
+local smStroke = Instance.new("UIStroke", SortMenu)
+smStroke.Color = Color3.fromRGB(147, 51, 234)
+smStroke.Thickness = 1.2
+
+local smPad = Instance.new("UIPadding", SortMenu)
+smPad.PaddingTop = UDim.new(0, 4)
+smPad.PaddingLeft = UDim.new(0, 4)
+smPad.PaddingRight = UDim.new(0, 4)
+
+local smLayout = Instance.new("UIListLayout", SortMenu)
+smLayout.Padding = UDim.new(0, 2)
+
+SortBtn.MouseButton1Click:Connect(function()
+    SortMenu.Visible = not SortMenu.Visible
+end)
 
 local SearchBtn = Instance.new("TextButton")
 SearchBtn.Size = UDim2.fromOffset(66, 24)
-SearchBtn.Position = UDim2.new(1, -134, 0, 4)
+SearchBtn.Position = UDim2.new(1, -130, 0, 5)
 SearchBtn.BackgroundColor3 = Color3.fromRGB(147, 51, 234)
 SearchBtn.Font = Enum.Font.GothamBold
 SearchBtn.Text = "SEARCH"
 SearchBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 SearchBtn.TextSize = 10
+SearchBtn.ZIndex = 6
 SearchBtn.Parent = SearchFrame
 Instance.new("UICorner", SearchBtn).CornerRadius = UDim.new(0, 5)
 
 local ClearBtn = Instance.new("TextButton")
-ClearBtn.Size = UDim2.fromOffset(58, 24)
-ClearBtn.Position = UDim2.new(1, -64, 0, 4)
+ClearBtn.Size = UDim2.fromOffset(54, 24)
+ClearBtn.Position = UDim2.new(1, -60, 0, 5)
 ClearBtn.BackgroundColor3 = Color3.fromRGB(38, 31, 58)
 ClearBtn.Font = Enum.Font.GothamBold
 ClearBtn.Text = "CLEAR"
 ClearBtn.TextColor3 = Color3.fromRGB(200, 190, 225)
 ClearBtn.TextSize = 10
+ClearBtn.ZIndex = 6
 ClearBtn.Parent = SearchFrame
 Instance.new("UICorner", ClearBtn).CornerRadius = UDim.new(0, 5)
 
 --// Category Tabs
 local TabBar = Instance.new("ScrollingFrame")
 TabBar.Size = UDim2.new(1, -24, 0, 30)
-TabBar.Position = UDim2.fromOffset(12, 84)
+TabBar.Position = UDim2.fromOffset(12, 86)
 TabBar.BackgroundTransparency = 1
 TabBar.ScrollBarThickness = 0
-TabBar.CanvasSize = UDim2.new(0, 760, 0, 0)
+TabBar.CanvasSize = UDim2.new(0, 770, 0, 0)
 TabBar.Parent = MainFrame
 
 local TabLayout = Instance.new("UIListLayout", TabBar)
 TabLayout.FillDirection = Enum.FillDirection.Horizontal
 TabLayout.Padding = UDim.new(0, 6)
 
-local Categories = {"POPULAR", "LIMITED", "HAIR", "ACCESSORY", "SHIRT", "PANTS", "FACE", "BODY", "EQUIPPED"}
+local Categories = {"ALL ITEMS", "LIMITED", "HAIR", "ACCESSORY", "SHIRT", "PANTS", "FACE", "BODY", "EQUIPPED"}
 local TabButtons = {}
 
---// Scrollable Grid
+--// Scrollable Grid (Smooth Infinite Scroll)
 local ScrollGrid = Instance.new("ScrollingFrame")
-ScrollGrid.Size = UDim2.new(1, -24, 1, -158)
-ScrollGrid.Position = UDim2.fromOffset(12, 118)
+ScrollGrid.Size = UDim2.new(1, -24, 1, -154)
+ScrollGrid.Position = UDim2.fromOffset(12, 120)
 ScrollGrid.BackgroundColor3 = Color3.fromRGB(18, 14, 30)
 ScrollGrid.BorderSizePixel = 0
 ScrollGrid.ScrollBarThickness = 6
@@ -1472,7 +1586,7 @@ GridPadding.PaddingLeft = UDim.new(0, 8)
 GridPadding.PaddingRight = UDim.new(0, 8)
 
 local GridLayout = Instance.new("UIGridLayout", ScrollGrid)
-GridLayout.CellSize = UDim2.fromOffset(156, 178)
+GridLayout.CellSize = UDim2.fromOffset(161, 186)
 GridLayout.CellPadding = UDim2.fromOffset(8, 8)
 GridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 
@@ -1480,19 +1594,47 @@ Bind(GridLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
     ScrollGrid.CanvasSize = UDim2.fromOffset(0, GridLayout.AbsoluteContentSize.Y + 18)
 end)
 
-local LoadMoreBtn = Instance.new("TextButton")
-LoadMoreBtn.Size = UDim2.new(1, -24, 0, 28)
-LoadMoreBtn.Position = UDim2.new(0, 12, 1, -34)
-LoadMoreBtn.BackgroundColor3 = Color3.fromRGB(36, 24, 64)
-LoadMoreBtn.Font = Enum.Font.GothamBlack
-LoadMoreBtn.Text = "LOAD MORE CATALOG ITEMS  |  [R-ALT] HIDE MENU"
-LoadMoreBtn.TextColor3 = Color3.fromRGB(216, 180, 254)
-LoadMoreBtn.TextSize = 10
-LoadMoreBtn.Parent = MainFrame
-Instance.new("UICorner", LoadMoreBtn).CornerRadius = UDim.new(0, 6)
-local lmStroke = Instance.new("UIStroke", LoadMoreBtn)
-lmStroke.Color = Color3.fromRGB(126, 34, 206)
-lmStroke.Thickness = 1
+local StatusFooter = Instance.new("TextLabel")
+StatusFooter.Size = UDim2.new(1, -24, 0, 22)
+StatusFooter.Position = UDim2.new(0, 12, 1, -28)
+StatusFooter.BackgroundColor3 = Color3.fromRGB(24, 18, 42)
+StatusFooter.Font = Enum.Font.GothamBold
+StatusFooter.Text = "SCROLL DOWN FOR MORE ITEMS  •  [R-ALT] HIDE / SHOW MENU"
+StatusFooter.TextColor3 = Color3.fromRGB(190, 175, 225)
+StatusFooter.TextSize = 9
+StatusFooter.Parent = MainFrame
+Instance.new("UICorner", StatusFooter).CornerRadius = UDim.new(0, 6)
+
+--// Sorting Logic
+local function ApplySortToList(list)
+    local mode = ActiveSortMode.Id
+    if mode == "POPULAR" then return list end
+
+    local sorted = {}
+    for i, v in ipairs(list) do sorted[i] = v end
+
+    table.sort(sorted, function(a, b)
+        local pA = tonumber(a.Price) or 0
+        local pB = tonumber(b.Price) or 0
+        local nA = string.lower(a.Name or "")
+        local nB = string.lower(b.Name or "")
+
+        if mode == "ROBUX_DESC" then
+            if pA ~= pB then return pA > pB end
+            return nA < nB
+        elseif mode == "ROBUX_ASC" then
+            if pA ~= pB then return pA < pB end
+            return nA < nB
+        elseif mode == "NAME_ASC" then
+            return nA < nB
+        elseif mode == "NAME_DESC" then
+            return nA > nB
+        end
+        return false
+    end)
+
+    return sorted
+end
 
 local function IsLocalEquipped(item)
     local key = tostring(item.Id)
@@ -1507,8 +1649,6 @@ local function IsLocalEquipped(item)
     elseif item.Kind == "BodyPart" then
         local slot = item.Slot or "Torso"
         return LocalOutfit.BodyParts[slot] ~= nil and tostring(LocalOutfit.BodyParts[slot].Id) == key
-    elseif item.Kind == "Bundle" then
-        return LocalOutfit.Bundles[key] ~= nil
     end
     return false
 end
@@ -1520,7 +1660,6 @@ local function CountLocalEquipped()
     if LocalOutfit.Pants then total += 1 end
     if LocalOutfit.Face then total += 1 end
     for _ in pairs(LocalOutfit.BodyParts) do total += 1 end
-    for _ in pairs(LocalOutfit.Bundles) do total += 1 end
     return total
 end
 
@@ -1600,14 +1739,6 @@ local function ToggleEquipLocalItem(item)
             LocalOutfit.BodyParts[slot] = item
             ApplyBodyPartAsync(uid, char, slot, item.Id)
         end
-    elseif item.Kind == "Bundle" then
-        if equipped then
-            LocalOutfit.Bundles[key] = nil
-            ApplyBundleAsync(uid, char, item.Id, false)
-        else
-            LocalOutfit.Bundles[key] = item
-            ApplyBundleAsync(uid, char, item.Id, true)
-        end
     end
 
     UpdateTabStyles()
@@ -1617,9 +1748,9 @@ local function ToggleEquipLocalItem(item)
         RefreshAllCardStatesInPlace()
     end
 
-    task.delay(0.35, function()
+    task.delay(0.25, function()
         if not ScriptUnloaded then
-            BroadcastLocalOutfit(false)
+            BroadcastLocalOutfit(true)
             RefreshCoreGuiVisuals()
         end
     end)
@@ -1642,10 +1773,11 @@ RenderGrid = function()
         if LocalOutfit.Pants then table.insert(sourceList, LocalOutfit.Pants) end
         if LocalOutfit.Face then table.insert(sourceList, LocalOutfit.Face) end
         for _, v in pairs(LocalOutfit.BodyParts) do table.insert(sourceList, v) end
-        for _, v in pairs(LocalOutfit.Bundles) do table.insert(sourceList, v) end
     end
 
-    for idx, item in ipairs(sourceList) do
+    local displayList = ApplySortToList(sourceList)
+
+    for idx, item in ipairs(displayList) do
         local equipped = IsLocalEquipped(item)
         local Card = Instance.new("Frame")
         Card.LayoutOrder = idx
@@ -1671,15 +1803,11 @@ RenderGrid = function()
         ThumbImg.Position = UDim2.fromOffset(4, 4)
         ThumbImg.BackgroundTransparency = 1
         ThumbImg.ScaleType = Enum.ScaleType.Fit
-        if item.IsBundle or item.Kind == "Bundle" then
-            ThumbImg.Image = string.format("rbxthumb://type=BundleThumbnail&id=%d&w=150&h=150", item.Id)
-        else
-            ThumbImg.Image = string.format("rbxthumb://type=Asset&id=%d&w=150&h=150", item.Id)
-        end
+        ThumbImg.Image = string.format("rbxthumb://type=Asset&id=%d&w=150&h=150", item.Id)
         ThumbImg.Parent = ThumbBg
 
         local TagBadge = Instance.new("TextLabel")
-        TagBadge.Size = UDim2.fromOffset(52, 15)
+        TagBadge.Size = UDim2.fromOffset(50, 15)
         TagBadge.Position = UDim2.fromOffset(4, 4)
         TagBadge.BackgroundColor3 = Color3.fromRGB(46, 26, 78)
         TagBadge.Font = Enum.Font.GothamBlack
@@ -1689,8 +1817,19 @@ RenderGrid = function()
         TagBadge.Parent = ThumbBg
         Instance.new("UICorner", TagBadge).CornerRadius = UDim.new(0, 4)
 
+        local PriceBadge = Instance.new("TextLabel")
+        PriceBadge.Size = UDim2.fromOffset(62, 15)
+        PriceBadge.Position = UDim2.new(1, -66, 0, 4)
+        PriceBadge.BackgroundColor3 = Color3.fromRGB(28, 22, 48)
+        PriceBadge.Font = Enum.Font.GothamBold
+        PriceBadge.Text = FormatCompactRobux(item.Price)
+        PriceBadge.TextColor3 = (item.Price and item.Price > 0) and Color3.fromRGB(134, 239, 172) or Color3.fromRGB(190, 180, 215)
+        PriceBadge.TextSize = 8
+        PriceBadge.Parent = ThumbBg
+        Instance.new("UICorner", PriceBadge).CornerRadius = UDim.new(0, 4)
+
         local ItemName = Instance.new("TextLabel")
-        ItemName.Size = UDim2.new(1, -12, 0, 32)
+        ItemName.Size = UDim2.new(1, -12, 0, 34)
         ItemName.Position = UDim2.fromOffset(6, 106)
         ItemName.BackgroundTransparency = 1
         ItemName.Font = Enum.Font.GothamBold
@@ -1724,7 +1863,15 @@ RenderGrid = function()
     ScrollGrid.CanvasSize = UDim2.fromOffset(0, GridLayout.AbsoluteContentSize.Y + 18)
 end
 
---// Query Katalog Roblox Live
+--// Query Katalog Roblox Live (Tanpa Bundle Utuh, Tanpa Emote, Auto-Split Body Parts)
+local SeenQueryIds = {}
+
+local function AppendUniqueItem(item)
+    if not item or not item.Id or SeenQueryIds[item.Id] then return end
+    SeenQueryIds[item.Id] = true
+    table.insert(CurrentItems, item)
+end
+
 local function FetchCatalogItems(resetList)
     if ScriptUnloaded or IsFetching then return end
     if ActiveCategory == "EQUIPPED" then
@@ -1733,10 +1880,11 @@ local function FetchCatalogItems(resetList)
     end
 
     IsFetching = true
-    LoadMoreBtn.Text = "LOADING ROBLOX CATALOG..."
+    StatusFooter.Text = "LOADING ROBLOX CATALOG..."
 
     if resetList then
         table.clear(CurrentItems)
+        table.clear(SeenQueryIds)
         NextPageCursor = nil
         ScrollGrid.CanvasPosition = Vector2.zero
     end
@@ -1746,37 +1894,27 @@ local function FetchCatalogItems(resetList)
 
     if numericId and resetList then
         task.spawn(function()
-            local infoOk, info = pcall(function()
-                return MarketplaceService:GetProductInfo(numericId, Enum.InfoType.Asset)
-            end)
-            if infoOk and info then
-                local mapped = AssetTypeMap[info.AssetTypeId] or {Kind = "Accessory", Tag = "ASSET"}
-                table.insert(CurrentItems, {
+            local m = GetItemMarketDetailsAsync(numericId)
+            if m and not ExcludedAssetTypes[m.AssetTypeId] then
+                local mapped = AssetTypeMap[m.AssetTypeId] or {Kind = "Accessory", Tag = "ASSET"}
+                AppendUniqueItem({
                     Id = numericId,
-                    Name = info.Name or ("Asset #" .. numericId),
+                    Name = m.Name,
                     Kind = mapped.Kind,
                     Slot = mapped.Slot,
                     Tag = mapped.Tag,
-                    Price = info.PriceInRobux or KnownPrices[tostring(numericId)] or 0
+                    Price = m.Price
                 })
             else
-                local bOk, bInfo = pcall(function()
-                    return AssetService:GetBundleDetailsAsync(numericId)
-                end)
-                if bOk and bInfo then
-                    table.insert(CurrentItems, {
-                        Id = numericId,
-                        Name = bInfo.Name or ("Bundle #" .. numericId),
-                        Kind = "Bundle",
-                        Tag = "BUNDLE",
-                        IsBundle = true,
-                        Price = KnownPrices[tostring(numericId)] or 0
-                    })
+                -- Jika user memasukkan Bundle ID, otomatis pecah menjadi bagian tubuh terpisah
+                local pieces = UnpackBundleToPartsAsync(numericId, KnownPrices[tostring(numericId)] or 0)
+                for _, p in ipairs(pieces) do
+                    AppendUniqueItem(p)
                 end
             end
             IsFetching = false
             if not ScriptUnloaded then
-                LoadMoreBtn.Text = "ASSET ID LOADED  |  [R-ALT] HIDE MENU"
+                StatusFooter.Text = string.format("LOADED %d ITEMS  •  [R-ALT] HIDE / SHOW MENU", #CurrentItems)
                 RenderGrid()
             end
         end)
@@ -1784,11 +1922,24 @@ local function FetchCatalogItems(resetList)
     end
 
     task.spawn(function()
-        local baseParams = CategoryApiParams[ActiveCategory] or CategoryApiParams.POPULAR
-        if query ~= "" then
-            if ActiveCategory == "POPULAR" then
-                baseParams = "Category=1&SortType=0&Limit=30"
+        local lowerQ = string.lower(query)
+
+        -- 1. Pada halaman pertama, tampilkan dulu item LARP terverifikasi yang cocok agar instan
+        if resetList then
+            for _, p in ipairs(PresetCatalog) do
+                local matchCat = (ActiveCategory == "ALL ITEMS" or p.Cat == ActiveCategory)
+                local matchQ = (lowerQ == "" or string.find(string.lower(p.Name), lowerQ, 1, true) ~= nil)
+                if matchCat and matchQ then
+                    AppendUniqueItem(p)
+                end
             end
+            RenderGrid()
+        end
+
+        -- 2. Ambil halaman lanjutan dari Catalog API Roblox
+        local baseParams = CategoryApiParams[ActiveCategory] or CategoryApiParams["ALL ITEMS"]
+        baseParams = baseParams .. "&SortType=" .. ActiveSortMode.ApiSort
+        if query ~= "" then
             baseParams = baseParams .. "&Keyword=" .. UrlEncode(query)
         end
         if NextPageCursor and NextPageCursor ~= "" then
@@ -1802,48 +1953,43 @@ local function FetchCatalogItems(resetList)
             NextPageCursor = response.nextPageCursor
             for _, raw in ipairs(response.data) do
                 local id = tonumber(raw.id)
-                if id then
+                local rawNameLower = string.lower(raw.name or "")
+                local isEmoteKeyword = string.find(rawNameLower, "emote", 1, true) ~= nil
+
+                if id and not isEmoteKeyword then
                     local apiPrice = tonumber(raw.lowestResalePrice) or tonumber(raw.lowestPrice) or tonumber(raw.price) or KnownPrices[tostring(id)] or 0
                     if raw.itemType == "Bundle" then
-                        table.insert(CurrentItems, {
-                            Id = id,
-                            Name = raw.name or ("Bundle #" .. id),
-                            Kind = "Bundle",
-                            Tag = "BUNDLE",
-                            IsBundle = true,
-                            Price = apiPrice
-                        })
+                        -- Pecah bundle menjadi bagian tubuh terpisah (Head, Torso, LeftArm, RightArm, LeftLeg, RightLeg)
+                        local pieces = UnpackBundleToPartsAsync(id, apiPrice)
+                        for _, piece in ipairs(pieces) do
+                            AppendUniqueItem(piece)
+                        end
                     else
-                        local mapped = AssetTypeMap[raw.assetType] or {Kind = "Accessory", Tag = "ITEM"}
-                        table.insert(CurrentItems, {
-                            Id = id,
-                            Name = raw.name or ("Item #" .. id),
-                            Kind = mapped.Kind,
-                            Slot = mapped.Slot,
-                            Tag = mapped.Tag,
-                            Price = apiPrice
-                        })
+                        local aType = tonumber(raw.assetType)
+                        if not ExcludedAssetTypes[aType] then
+                            local mapped = AssetTypeMap[aType] or {Kind = "Accessory", Tag = "ITEM"}
+                            AppendUniqueItem({
+                                Id = id,
+                                Name = raw.name or ("Item #" .. id),
+                                Kind = mapped.Kind,
+                                Slot = mapped.Slot,
+                                Tag = mapped.Tag,
+                                Price = apiPrice
+                            })
+                        end
                     end
                 end
             end
-        elseif resetList then
-            local lowerQ = string.lower(query)
-            for _, p in ipairs(PresetCatalog) do
-                local matchCat = (ActiveCategory == "POPULAR" or p.Cat == ActiveCategory)
-                local matchQ = (lowerQ == "" or string.find(string.lower(p.Name), lowerQ, 1, true) ~= nil)
-                if matchCat and matchQ then
-                    table.insert(CurrentItems, p)
-                end
-            end
-            if AvatarEditorService then
-                pcall(function()
-                    local params = CatalogSearchParams.new()
-                    params.SearchKeyword = (query ~= "" and query) or ActiveCategory:lower()
-                    params.Limit = 30
-                    local pages = AvatarEditorService:SearchCatalog(params)
-                    for _, res in ipairs(pages:GetCurrentPage()) do
+        elseif resetList and AvatarEditorService then
+            pcall(function()
+                local params = CatalogSearchParams.new()
+                params.SearchKeyword = (query ~= "" and query) or "dominus"
+                params.Limit = 30
+                local pages = AvatarEditorService:SearchCatalog(params)
+                for _, res in ipairs(pages:GetCurrentPage()) do
+                    if not ExcludedAssetTypes[res.AssetType] then
                         local mapped = AssetTypeMap[res.AssetType] or {Kind = "Accessory", Tag = "ITEM"}
-                        table.insert(CurrentItems, {
+                        AppendUniqueItem({
                             Id = tonumber(res.Id),
                             Name = res.Name,
                             Kind = mapped.Kind,
@@ -1852,35 +1998,54 @@ local function FetchCatalogItems(resetList)
                             Price = tonumber(res.Price) or 0
                         })
                     end
-                end)
-            end
+                end
+            end)
         end
 
         IsFetching = false
         if not ScriptUnloaded then
-            LoadMoreBtn.Text = NextPageCursor
-                and string.format("LOAD MORE ITEMS (%d LOADED)  |  [R-ALT] HIDE", #CurrentItems)
-                or string.format("ALL ITEMS LOADED (%d)  |  [R-ALT] HIDE", #CurrentItems)
+            StatusFooter.Text = NextPageCursor
+                and string.format("SHOWING %d ITEMS (SCROLL FOR MORE)  •  [R-ALT] HIDE MENU", #CurrentItems)
+                or string.format("SHOWING ALL %d ITEMS  •  [R-ALT] HIDE MENU", #CurrentItems)
             RenderGrid()
         end
     end)
 end
 
+--// Smooth Infinite Scroll Otomatis
 Bind(ScrollGrid:GetPropertyChangedSignal("CanvasPosition"), function()
     if IsFetching or not NextPageCursor or ActiveCategory == "EQUIPPED" then return end
     local maxScroll = ScrollGrid.CanvasSize.Y.Offset - ScrollGrid.AbsoluteWindowSize.Y
-    if maxScroll > 0 and ScrollGrid.CanvasPosition.Y >= (maxScroll - 120) then
+    if maxScroll > 0 and ScrollGrid.CanvasPosition.Y >= (maxScroll - 320) then
         FetchCatalogItems(false)
     end
 end)
 
-LoadMoreBtn.MouseButton1Click:Connect(function()
-    if NextPageCursor then
-        FetchCatalogItems(false)
-    else
-        FetchCatalogItems(true)
-    end
-end)
+--// Setup Tombol Pilihan Sort Dropdown
+for idx, mode in ipairs(SortModes) do
+    local sItemBtn = Instance.new("TextButton")
+    sItemBtn.LayoutOrder = idx
+    sItemBtn.Size = UDim2.new(1, 0, 0, 24)
+    sItemBtn.BackgroundColor3 = Color3.fromRGB(34, 24, 58)
+    sItemBtn.Font = Enum.Font.GothamBold
+    sItemBtn.Text = mode.Label
+    sItemBtn.TextColor3 = Color3.fromRGB(235, 225, 255)
+    sItemBtn.TextSize = 9
+    sItemBtn.ZIndex = 21
+    sItemBtn.Parent = SortMenu
+    Instance.new("UICorner", sItemBtn).CornerRadius = UDim.new(0, 5)
+
+    sItemBtn.MouseButton1Click:Connect(function()
+        ActiveSortMode = mode
+        SortBtn.Text = "SORT: " .. mode.Label .. " ▾"
+        SortMenu.Visible = false
+        if ActiveCategory == "EQUIPPED" then
+            RenderGrid()
+        else
+            FetchCatalogItems(true)
+        end
+    end)
+end
 
 for _, cat in ipairs(Categories) do
     local tBtn = Instance.new("TextButton")
@@ -1895,6 +2060,7 @@ for _, cat in ipairs(Categories) do
 
     tBtn.MouseButton1Click:Connect(function()
         if ScriptUnloaded then return end
+        SortMenu.Visible = false
         ActiveCategory = cat
         UpdateTabStyles()
         if cat == "EQUIPPED" then
@@ -1907,8 +2073,9 @@ for _, cat in ipairs(Categories) do
 end
 
 SearchBtn.MouseButton1Click:Connect(function()
+    SortMenu.Visible = false
     if ActiveCategory == "EQUIPPED" then
-        ActiveCategory = "POPULAR"
+        ActiveCategory = "ALL ITEMS"
         UpdateTabStyles()
     end
     FetchCatalogItems(true)
@@ -1916,8 +2083,9 @@ end)
 
 SearchBox.FocusLost:Connect(function(enterPressed)
     if enterPressed and not ScriptUnloaded then
+        SortMenu.Visible = false
         if ActiveCategory == "EQUIPPED" then
-            ActiveCategory = "POPULAR"
+            ActiveCategory = "ALL ITEMS"
             UpdateTabStyles()
         end
         FetchCatalogItems(true)
@@ -1925,9 +2093,10 @@ SearchBox.FocusLost:Connect(function(enterPressed)
 end)
 
 ClearBtn.MouseButton1Click:Connect(function()
+    SortMenu.Visible = false
     SearchBox.Text = ""
     if ActiveCategory == "EQUIPPED" then
-        ActiveCategory = "POPULAR"
+        ActiveCategory = "ALL ITEMS"
         UpdateTabStyles()
     end
     FetchCatalogItems(true)
@@ -1948,16 +2117,12 @@ local function ResetLocalAvatar()
         for slot in pairs(LocalOutfit.BodyParts) do
             ApplyBodyPartAsync(uid, char, slot, nil)
         end
-        for _, bItem in pairs(LocalOutfit.Bundles) do
-            ApplyBundleAsync(uid, char, bItem.Id, false)
-        end
     end
     table.clear(LocalOutfit.Accessories)
     LocalOutfit.Shirt = nil
     LocalOutfit.Pants = nil
     LocalOutfit.Face = nil
     table.clear(LocalOutfit.BodyParts)
-    table.clear(LocalOutfit.Bundles)
 
     UpdateTabStyles()
     RenderGrid()
@@ -2010,6 +2175,7 @@ Bind(UserInputService.InputBegan, function(input, gp)
     if gp or ScriptUnloaded then return end
     if input.KeyCode == Enum.KeyCode.RightAlt then
         MainFrame.Visible = not MainFrame.Visible
+        SortMenu.Visible = false
     end
 end)
 

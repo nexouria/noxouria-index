@@ -1,11 +1,12 @@
---// NOXOURIA INDEX LARP (v10 - CUSTOM WHITELIST & KORLES R6/R15)
---// Strict 13-Item Whitelist + Username Whitelist Target + Integrated Headless & Korblox (R15 & R6)
+--// NOXOURIA INDEX LARP (v11 - TRANSFORM EDITOR, FAVORITES, AUTO-SAVE & KORLES R6/R15)
+--// Toggle UI: Right Alt
 
 if _G.NoxouriaIndexCleanup then pcall(_G.NoxouriaIndexCleanup) end
 if _G.NexouriaCatalogCleanup then pcall(_G.NexouriaCatalogCleanup) end
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
 local CoreGui = game:GetService("CoreGui")
 local AvatarEditorService = pcall(function() return game:GetService("AvatarEditorService") end) and game:GetService("AvatarEditorService") or nil
 
@@ -13,7 +14,7 @@ local LocalPlayer = Players.LocalPlayer
 local ScriptUnloaded = false
 local Connections = {}
 
---// Opsional: Tambahkan username teman di sini agar otomatis masuk Whitelist saat execute
+--// Opsional: Tambahkan username teman di sini agar otomatis masuk Whitelist
 local AutoWhitelistUsernames = {
     -- "username_teman",
 }
@@ -38,8 +39,37 @@ local function FormatCompactRobux(n)
     return "R$ " .. tostring(n)
 end
 
+local function Round2(n)
+    return math.floor((tonumber(n) or 0) * 100 + 0.5) / 100
+end
+
+local function DefaultTransform()
+    return {
+        Scale = 1.0,
+        PosX = 0.0,
+        PosY = 0.0,
+        PosZ = 0.0,
+        RotX = 0,
+        RotY = 0,
+        RotZ = 0,
+    }
+end
+
+local function SanitizeTransform(t)
+    local d = DefaultTransform()
+    if type(t) ~= "table" then return d end
+    d.Scale = math.clamp(Round2(t.Scale or 1.0), 0.30, 2.50)
+    d.PosX = math.clamp(Round2(t.PosX or 0.0), -2.50, 2.50)
+    d.PosY = math.clamp(Round2(t.PosY or 0.0), -2.50, 2.50)
+    d.PosZ = math.clamp(Round2(t.PosZ or 0.0), -2.50, 2.50)
+    d.RotX = math.clamp(math.floor((tonumber(t.RotX) or 0) + 0.5), -180, 180)
+    d.RotY = math.clamp(math.floor((tonumber(t.RotY) or 0) + 0.5), -180, 180)
+    d.RotZ = math.clamp(math.floor((tonumber(t.RotZ) or 0) + 0.5), -180, 180)
+    return d
+end
+
 --// ==========================================
---// DAFTAR ITEM WHITELIST (HANYA 13 ITEM INI)
+--// DAFTAR ITEM WHITELIST (13 ITEM)
 --// ==========================================
 local WhitelistCatalog = {
     {Id = 1125510,     Name = "Sparkle Time Valkyrie",                 Tag = "VALK",    Price = 42000000},
@@ -50,44 +80,20 @@ local WhitelistCatalog = {
     {Id = 215718515,   Name = "Fiery Horns of the Netherworld",        Tag = "HORNS",   Price = 1150000},
     {Id = 74891470,    Name = "Frozen Horns of the Frigid Planes",     Tag = "HORNS",   Price = 620000},
     {Id = 140239561,   Name = "Poisoned Horns of the Toxic Wasteland", Tag = "HORNS",   Price = 1350000},
-    {Id = 18967867168, Name = "Stormbreak Horns of the Tempest Skies", Tag = "OFFSALE", Price = 850000},
+    {Id = 17822749561, Name = "Stormbreak Horns of the Tempest Skies", SearchQuery = "Stormbreak Horns", Tag = "OFFSALE", Price = 850000},
     {Id = 10159600649, Name = "8-Bit Royal Crown",                     Tag = "LIMITED", Price = 24000},
     {Id = 1744060292,  Name = "Silver King of the Night",              Tag = "LIMITED", Price = 145000},
     {Id = 1744061547,  Name = "Black Iron King of the Night",          Tag = "LIMITED", Price = 95000},
     {Id = 244159356,   Name = "Snow Queen's Necklace",                 Tag = "NECK",    Price = 32000},
 }
 
-local RenderGrid
+local CatalogByName = {}
+for _, item in ipairs(WhitelistCatalog) do
+    CatalogByName[string.lower(item.Name)] = item
+end
 
---// Auto-verifikasi Asset ID resmi Roblox agar thumbnail & mesh 100% akurat
-task.spawn(function()
-    if not AvatarEditorService then return end
-    for _, item in ipairs(WhitelistCatalog) do
-        if ScriptUnloaded then break end
-        pcall(function()
-            local params = CatalogSearchParams.new()
-            params.SearchKeyword = item.Name
-            params.CreatorName = "Roblox"
-            params.Limit = 10
-            local pages = AvatarEditorService:SearchCatalog(params)
-            local targetLower = string.lower(item.Name)
-            for _, res in ipairs(pages:GetCurrentPage()) do
-                if res.Name and string.lower(res.Name) == targetLower and tonumber(res.Id) then
-                    item.Id = tonumber(res.Id)
-                    local livePrice = tonumber(res.LowestResalePrice) or tonumber(res.LowestPrice) or tonumber(res.Price)
-                    if livePrice and livePrice > 0 then
-                        item.Price = livePrice
-                    end
-                    break
-                end
-            end
-        end)
-        task.wait(0.05)
-    end
-    if RenderGrid and not ScriptUnloaded then
-        RenderGrid()
-    end
-end)
+local RenderGrid
+local StatusFooter
 
 --// ==========================================
 --// RAM ASSET CACHE (ANTI-LAG SPIKE)
@@ -119,17 +125,25 @@ local function GetCachedAssetAsync(assetId)
 end
 
 --// ==========================================
---// WHITELIST TARGET MANAGER
+--// STATE: WHITELIST, FAVORITES & AUTO-SAVE
 --// ==========================================
+local SaveFolder = "NoxouriaIndexLarp"
+local SaveFilePath = SaveFolder .. "/autosave_v11.json"
+local CanFileIO = (type(writefile) == "function") and (type(readfile) == "function") and (type(isfile) == "function")
+
+local AutoSaveEnabled = true
+local Favorites = {} -- [idStr] = true
+local ShowFavoritesOnly = false
+local WhitelistedUsers = {}
+local ActiveTargetKey = string.lower(LocalPlayer.Name)
+local SelectedEditItemId = nil -- string ID aksesori yang sedang diedit ukuran/posisinya
+
 local function CreateEmptyOutfitState()
     return {
-        Accessories = {},
+        Accessories = {}, -- [idStr] = {Id, Name, Tag, Price, Transform = {...}}
         Korles = false
     }
 end
-
-local WhitelistedUsers = {}
-local ActiveTargetKey = string.lower(LocalPlayer.Name)
 
 local function EnsureWhitelistEntry(username)
     local clean = string.gsub(tostring(username or ""), "^%s*(.-)%s*$", "%1")
@@ -163,6 +177,127 @@ local function GetActiveTargetEntry()
     return ActiveTargetKey, entry
 end
 
+--// Auto-Save Writer (Debounced)
+local SaveScheduled = false
+local function WriteSaveNow()
+    if not CanFileIO then return end
+    pcall(function()
+        if type(isfolder) == "function" and type(makefolder) == "function" then
+            if not isfolder(SaveFolder) then
+                makefolder(SaveFolder)
+            end
+        end
+
+        local serializedUsers = {}
+        for k, entry in pairs(WhitelistedUsers) do
+            local accList = {}
+            for idStr, accData in pairs(entry.Outfit.Accessories) do
+                accList[idStr] = {
+                    Id = tonumber(accData.Id),
+                    Name = accData.Name,
+                    Tag = accData.Tag,
+                    Price = accData.Price,
+                    Transform = SanitizeTransform(accData.Transform),
+                }
+            end
+            serializedUsers[k] = {
+                Username = entry.Username,
+                Korles = entry.Outfit.Korles == true,
+                Accessories = accList,
+            }
+        end
+
+        local payload = {
+            AutoSaveEnabled = AutoSaveEnabled,
+            ActiveTargetKey = ActiveTargetKey,
+            Favorites = Favorites,
+            WhitelistedUsers = serializedUsers,
+        }
+        writefile(SaveFilePath, HttpService:JSONEncode(payload))
+    end)
+end
+
+local function TriggerAutoSave(force)
+    if not CanFileIO then return end
+    if not AutoSaveEnabled and not force then return end
+    if SaveScheduled then return end
+    SaveScheduled = true
+    task.delay(0.35, function()
+        SaveScheduled = false
+        if not ScriptUnloaded and (AutoSaveEnabled or force) then
+            WriteSaveNow()
+        end
+    end)
+end
+
+local function LoadSavedConfig()
+    if not CanFileIO then return false end
+    local ok, raw = pcall(function()
+        if isfile(SaveFilePath) then
+            return readfile(SaveFilePath)
+        end
+        return nil
+    end)
+    if not ok or not raw or raw == "" then return false end
+
+    local decOk, data = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if not decOk or type(data) ~= "table" then return false end
+
+    if data.AutoSaveEnabled ~= nil then
+        AutoSaveEnabled = (data.AutoSaveEnabled == true)
+    end
+    if not AutoSaveEnabled then
+        return false
+    end
+
+    if type(data.Favorites) == "table" then
+        Favorites = {}
+        for idStr, isFav in pairs(data.Favorites) do
+            if isFav == true then
+                Favorites[tostring(idStr)] = true
+            end
+        end
+    end
+
+    if type(data.WhitelistedUsers) == "table" then
+        for k, savedUser in pairs(data.WhitelistedUsers) do
+            if type(savedUser) == "table" and savedUser.Username then
+                local wKey, entry = EnsureWhitelistEntry(savedUser.Username)
+                if wKey and entry then
+                    entry.Outfit.Korles = (savedUser.Korles == true)
+                    entry.Outfit.Accessories = {}
+                    if type(savedUser.Accessories) == "table" then
+                        for idStr, acc in pairs(savedUser.Accessories) do
+                            if type(acc) == "table" and tonumber(acc.Id) then
+                                local catMatch = acc.Name and CatalogByName[string.lower(acc.Name)]
+                                local finalId = catMatch and catMatch.Id or tonumber(acc.Id)
+                                local finalKey = tostring(finalId)
+                                entry.Outfit.Accessories[finalKey] = {
+                                    Id = finalId,
+                                    Name = acc.Name or (catMatch and catMatch.Name) or ("Item " .. finalKey),
+                                    Tag = acc.Tag or (catMatch and catMatch.Tag) or "ACC",
+                                    Price = tonumber(acc.Price) or (catMatch and catMatch.Price) or 0,
+                                    Transform = SanitizeTransform(acc.Transform),
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if type(data.ActiveTargetKey) == "string" and WhitelistedUsers[data.ActiveTargetKey] then
+        ActiveTargetKey = data.ActiveTargetKey
+    end
+
+    return true
+end
+
+local HasLoadedSave = LoadSavedConfig()
+
 --// ==========================================
 --// KORLES ENGINE (HEADLESS + KORBLOX R15 & R6)
 --// ==========================================
@@ -170,7 +305,7 @@ local HEADLESS_MESH_ID = "rbxassetid://1095708"
 local KORBLOX_MESH_ID = "rbxassetid://101851696"
 local KORBLOX_TEXTURE_ID = "rbxassetid://101851254"
 
-local KorlesConnections = {} -- [userIdStr] = {conn1, conn2, ...}
+local KorlesConnections = {}
 
 local function DisconnectKorlesLocks(userId)
     local uKey = tostring(userId)
@@ -202,7 +337,6 @@ local function HidePartLocked(userId, part)
         end
     end
 
-    -- Mengunci Transparency agar tidak di-reset otomatis oleh R15
     local conn = part:GetPropertyChangedSignal("Transparency"):Connect(function()
         if not ScriptUnloaded and part.Transparency ~= 1 then
             part.Transparency = 1
@@ -217,7 +351,6 @@ local function ApplyHeadlessToChar(userId, character)
 
     HidePartLocked(userId, head)
 
-    -- Pasang SpecialMesh mikro agar kepala R15 (termasuk Dynamic Head) benar-benar hilang
     local mesh = Instance.new("SpecialMesh")
     mesh.Name = "NoxouriaHeadlessMesh"
     mesh.MeshType = Enum.MeshType.FileMesh
@@ -225,7 +358,6 @@ local function ApplyHeadlessToChar(userId, character)
     mesh.Scale = Vector3.new(0.001, 0.001, 0.001)
     mesh.Parent = head
 
-    -- Hapus wajah/decal jika dimuat terlambat oleh server
     local childConn = head.ChildAdded:Connect(function(child)
         if not ScriptUnloaded and (child:IsA("Decal") or child:IsA("SurfaceAppearance")) then
             task.wait()
@@ -244,7 +376,6 @@ local function ApplyKorbloxLegToChar(character)
         local lowerLeg = character:FindFirstChild("RightLowerLeg")
         local foot = character:FindFirstChild("RightFoot")
 
-        -- Sembunyikan bagian kaki bawah R15
         local uid = 0
         local plr = Players:GetPlayerFromCharacter(character)
         if plr then uid = plr.UserId end
@@ -265,11 +396,10 @@ local function ApplyKorbloxLegToChar(character)
             mesh.MeshId = KORBLOX_MESH_ID
             mesh.TextureId = KORBLOX_TEXTURE_ID
             mesh.Scale = Vector3.new(1, 1, 1)
-            mesh.Offset = Vector3.new(0, -0.35, 0) -- Menyesuaikan posisi paha R15
+            mesh.Offset = Vector3.new(0, -0.35, 0)
             mesh.Parent = upperLeg
         end
     else
-        -- Fallback untuk game R6
         local rightLeg = character:FindFirstChild("Right Leg")
         if not rightLeg then return end
 
@@ -337,9 +467,10 @@ local function RestoreKorlesChar(userId, character)
 end
 
 --// ==========================================
---// ENGINE VISUAL AKSESORIS (R6 & R15)
+--// ENGINE VISUAL AKSESORIS + LIVE TRANSFORM (SCALE, POS, ROT)
 --// ==========================================
 local PendingTokens = {}
+local LiveAccData = setmetatable({}, {__mode = "k"}) -- [accessoryInstance] = {TargetPart, BaseRelCF, OrigHandleSize, OrigMeshScale, SubParts}
 
 local function NextOpToken(userId, tag)
     local k = tostring(userId) .. "_" .. tostring(tag)
@@ -357,13 +488,65 @@ local function RemoveAccessoryFromChar(char, assetId)
     local tag = "NoxouriaAcc_" .. tostring(assetId)
     for _, obj in ipairs(char:GetChildren()) do
         if obj.Name == tag then
+            LiveAccData[obj] = nil
             obj:Destroy()
         end
     end
 end
 
-local function ApplyAccessoryAsync(userId, char, assetId)
+local function ApplyTransformToLiveAccessory(inst, transform)
+    local meta = LiveAccData[inst]
+    if not meta or not inst or not inst.Parent then return end
+    local handle = inst:FindFirstChild("Handle")
+    local targetPart = meta.TargetPart
+    if not handle or not targetPart or not targetPart.Parent then return end
+
+    local t = SanitizeTransform(transform)
+    local s = t.Scale
+
+    -- 1. Terapkan Skala (Ukuran Kecil / Besar)
+    handle.Size = meta.OrigHandleSize * s
+    local specMesh = handle:FindFirstChildOfClass("SpecialMesh")
+    if specMesh and meta.OrigMeshScale then
+        specMesh.Scale = meta.OrigMeshScale * s
+    end
+
+    -- Skala part tambahan jika aksesori memiliki multi-part
+    if meta.SubParts then
+        for _, sub in ipairs(meta.SubParts) do
+            if sub.Part and sub.Part.Parent then
+                sub.Part.Size = sub.OrigSize * s
+                local rx, ry, rz, r00, r01, r02, r10, r11, r12, r20, r21, r22 = sub.RelCF:GetComponents()
+                sub.Part.CFrame = handle.CFrame * CFrame.new(rx * s, ry * s, rz * s, r00, r01, r02, r10, r11, r12, r20, r21, r22)
+            end
+        end
+    end
+
+    -- 2. Terapkan Posisi (Kiri/Kanan, Atas/Bawah, Depan/Belakang) & Rotasi (Arah)
+    local weld = handle:FindFirstChild("NoxouriaAccWeld")
+    if weld then weld.Enabled = false end
+
+    local posOffset = CFrame.new(t.PosX, t.PosY, t.PosZ)
+    local rotOffset = CFrame.Angles(math.rad(t.RotX), math.rad(t.RotY), math.rad(t.RotZ))
+    local finalRelCF = posOffset * meta.BaseRelCF * rotOffset
+
+    handle.CFrame = targetPart.CFrame * finalRelCF
+
+    if weld then weld.Enabled = true end
+end
+
+local function UpdateAccessoryTransformOnChar(char, assetId, transform)
     if not char then return end
+    local tag = "NoxouriaAcc_" .. tostring(assetId)
+    local inst = char:FindFirstChild(tag)
+    if inst then
+        ApplyTransformToLiveAccessory(inst, transform)
+    end
+end
+
+local function ApplyAccessoryAsync(userId, char, itemData)
+    if not char or not itemData then return end
+    local assetId = itemData.Id
     local opKey, token = NextOpToken(userId, "acc_" .. tostring(assetId))
     RemoveAccessoryFromChar(char, assetId)
 
@@ -402,6 +585,22 @@ local function ApplyAccessoryAsync(userId, char, assetId)
         handle.CanQuery = false
         handle.Massless = true
 
+        local subParts = {}
+        for _, desc in ipairs(inst:GetDescendants()) do
+            if desc:IsA("BasePart") and desc ~= handle then
+                desc.Anchored = false
+                desc.CanCollide = false
+                desc.CanTouch = false
+                desc.CanQuery = false
+                desc.Massless = true
+                table.insert(subParts, {
+                    Part = desc,
+                    OrigSize = desc.Size,
+                    RelCF = handle.CFrame:ToObjectSpace(desc.CFrame)
+                })
+            end
+        end
+
         local head = char:FindFirstChild("Head") or char:WaitForChild("Head", 5)
         if not IsOpValid(opKey, token) or not char.Parent then
             inst:Destroy()
@@ -433,6 +632,9 @@ local function ApplyAccessoryAsync(userId, char, assetId)
         inst.Parent = char
         handle.CFrame = targetCFrame
 
+        local baseRelCF = targetPart and targetPart.CFrame:ToObjectSpace(targetCFrame) or CFrame.new(0, 0.5, 0)
+        local specMesh = handle:FindFirstChildOfClass("SpecialMesh")
+
         if targetPart then
             local weld = Instance.new("WeldConstraint")
             weld.Name = "NoxouriaAccWeld"
@@ -440,20 +642,144 @@ local function ApplyAccessoryAsync(userId, char, assetId)
             weld.Part1 = handle
             weld.Parent = handle
         end
+
+        for _, sub in ipairs(subParts) do
+            local subWeld = Instance.new("WeldConstraint")
+            subWeld.Name = "NoxouriaSubWeld"
+            subWeld.Part0 = handle
+            subWeld.Part1 = sub.Part
+            subWeld.Parent = sub.Part
+        end
+
+        LiveAccData[inst] = {
+            TargetPart = targetPart,
+            BaseRelCF = baseRelCF,
+            OrigHandleSize = handle.Size,
+            OrigMeshScale = specMesh and specMesh.Scale or nil,
+            SubParts = subParts,
+        }
+
+        ApplyTransformToLiveAccessory(inst, itemData.Transform)
     end)
 end
 
 local function ApplyOutfitToCharacter(userId, char, outfitState)
     if not char or not outfitState then return end
     for _, item in pairs(outfitState.Accessories) do
-        ApplyAccessoryAsync(userId, char, item.Id)
+        ApplyAccessoryAsync(userId, char, item)
     end
     if outfitState.Korles then
         ApplyKorlesFull(userId, char)
     end
 end
 
---// Auto-Reapply saat Player Whitelist Respawn
+--// ==========================================
+--// AUTO-RESOLVER ID RESMI ROBLOX (FIX STORMBREAK HORNS)
+--// ==========================================
+local function MigrateResolvedItemId(oldId, newId, catalogItem)
+    local oldKey = tostring(oldId)
+    local newKey = tostring(newId)
+    if oldKey == newKey then return end
+
+    if Favorites[oldKey] then
+        Favorites[oldKey] = nil
+        Favorites[newKey] = true
+    end
+
+    for wKey, entry in pairs(WhitelistedUsers) do
+        if entry.Outfit.Accessories[oldKey] then
+            local savedAcc = entry.Outfit.Accessories[oldKey]
+            entry.Outfit.Accessories[oldKey] = nil
+            savedAcc.Id = newId
+            savedAcc.Name = catalogItem.Name
+            entry.Outfit.Accessories[newKey] = savedAcc
+
+            local plr = ResolvePlayerByWhitelistKey(wKey)
+            if plr and plr.Character then
+                RemoveAccessoryFromChar(plr.Character, oldId)
+                ApplyAccessoryAsync(plr.UserId, plr.Character, savedAcc)
+            end
+        end
+    end
+    TriggerAutoSave()
+end
+
+task.spawn(function()
+    local anyUpdated = false
+
+    for _, item in ipairs(WhitelistCatalog) do
+        if ScriptUnloaded then break end
+        local oldId = item.Id
+        local targetLower = string.lower(item.Name)
+        local keyword = item.SearchQuery or item.Name
+        local resolvedId = nil
+        local resolvedPrice = nil
+
+        -- Metode 1: AvatarEditorService dengan IncludeOffSale = true
+        if AvatarEditorService then
+            pcall(function()
+                local params = CatalogSearchParams.new()
+                params.SearchKeyword = keyword
+                params.Limit = 15
+                pcall(function() params.IncludeOffSale = true end)
+
+                local pages = AvatarEditorService:SearchCatalog(params)
+                for _, res in ipairs(pages:GetCurrentPage()) do
+                    local rName = res.Name and string.lower(res.Name) or ""
+                    if rName == targetLower or string.find(rName, string.lower(keyword), 1, true) then
+                        if tonumber(res.Id) then
+                            resolvedId = tonumber(res.Id)
+                            resolvedPrice = tonumber(res.LowestResalePrice) or tonumber(res.LowestPrice) or tonumber(res.Price)
+                            break
+                        end
+                    end
+                end
+            end)
+        end
+
+        -- Metode 2: Fallback Roblox Catalog Web API (IncludeNotForSale=true)
+        if not resolvedId and type(game.HttpGet) == "function" then
+            pcall(function()
+                local encoded = HttpService:UrlEncode(keyword)
+                local url = "https://catalog.roblox.com/v1/search/items/details?Category=1&Keyword=" .. encoded .. "&IncludeNotForSale=true&Limit=10"
+                local rawJson = game:HttpGet(url)
+                local decoded = HttpService:JSONDecode(rawJson)
+                if decoded and type(decoded.data) == "table" then
+                    for _, res in ipairs(decoded.data) do
+                        local rName = res.name and string.lower(res.name) or ""
+                        if rName == targetLower or string.find(rName, string.lower(keyword), 1, true) then
+                            if tonumber(res.id) then
+                                resolvedId = tonumber(res.id)
+                                resolvedPrice = tonumber(res.lowestResalePrice) or tonumber(res.lowestPrice) or tonumber(res.price)
+                                break
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+
+        if resolvedId and resolvedId > 0 then
+            if resolvedId ~= oldId then
+                item.Id = resolvedId
+                MigrateResolvedItemId(oldId, resolvedId, item)
+                anyUpdated = true
+            end
+            if resolvedPrice and resolvedPrice > 0 and item.Price ~= resolvedPrice then
+                item.Price = resolvedPrice
+                anyUpdated = true
+            end
+        end
+
+        task.wait(0.05)
+    end
+
+    if anyUpdated and RenderGrid and not ScriptUnloaded then
+        RenderGrid()
+    end
+end)
+
+--// Auto-Reapply saat Player Whitelist Respawn / Join
 local function HookPlayerLifecycle(plr)
     Bind(plr.CharacterAdded, function(newChar)
         local keyName = string.lower(plr.Name)
@@ -475,7 +801,7 @@ end
 Bind(Players.PlayerAdded, HookPlayerLifecycle)
 
 --// ==========================================
---// UI KATALOG (NOXOURIA INDEX LARP v10)
+--// UI KATALOG (NOXOURIA INDEX LARP v11)
 --// ==========================================
 local GuiParent = (gethui and gethui()) or CoreGui
 local OldGui = GuiParent:FindFirstChild("NoxouriaIndexHUD")
@@ -489,8 +815,8 @@ ScreenGui.Parent = GuiParent
 
 local MainFrame = Instance.new("Frame")
 MainFrame.Name = "CatalogWindow"
-MainFrame.Size = UDim2.fromOffset(720, 490)
-MainFrame.Position = UDim2.new(0.5, -360, 0.5, -245)
+MainFrame.Size = UDim2.fromOffset(730, 520)
+MainFrame.Position = UDim2.new(0.5, -365, 0.5, -260)
 MainFrame.BackgroundColor3 = Color3.fromRGB(14, 11, 24)
 MainFrame.BackgroundTransparency = 0.03
 MainFrame.BorderSizePixel = 0
@@ -511,30 +837,41 @@ Header.Parent = MainFrame
 Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 10)
 
 local TitleLbl = Instance.new("TextLabel")
-TitleLbl.Size = UDim2.new(0, 290, 1, 0)
+TitleLbl.Size = UDim2.new(0, 245, 1, 0)
 TitleLbl.Position = UDim2.fromOffset(14, 0)
 TitleLbl.BackgroundTransparency = 1
 TitleLbl.Font = Enum.Font.GothamBlack
-TitleLbl.Text = "NOXOURIA INDEX LARP  •  WHITELIST ONLY"
+TitleLbl.Text = "NOXOURIA INDEX LARP"
 TitleLbl.TextColor3 = Color3.fromRGB(216, 180, 254)
 TitleLbl.TextSize = 12
 TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
 TitleLbl.Parent = Header
 
+local AutoSaveBtn = Instance.new("TextButton")
+AutoSaveBtn.Size = UDim2.fromOffset(102, 24)
+AutoSaveBtn.Position = UDim2.new(1, -392, 0, 7)
+AutoSaveBtn.BackgroundColor3 = AutoSaveEnabled and Color3.fromRGB(22, 163, 74) or Color3.fromRGB(46, 26, 78)
+AutoSaveBtn.Font = Enum.Font.GothamBlack
+AutoSaveBtn.Text = AutoSaveEnabled and "SAVE: ON" or "SAVE: OFF"
+AutoSaveBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+AutoSaveBtn.TextSize = 9
+AutoSaveBtn.Parent = Header
+Instance.new("UICorner", AutoSaveBtn).CornerRadius = UDim.new(0, 6)
+
 local KorlesBtn = Instance.new("TextButton")
-KorlesBtn.Size = UDim2.fromOffset(118, 24)
+KorlesBtn.Size = UDim2.fromOffset(112, 24)
 KorlesBtn.Position = UDim2.new(1, -284, 0, 7)
 KorlesBtn.BackgroundColor3 = Color3.fromRGB(46, 26, 78)
 KorlesBtn.Font = Enum.Font.GothamBlack
 KorlesBtn.Text = "KORLES: OFF"
 KorlesBtn.TextColor3 = Color3.fromRGB(233, 213, 255)
-KorlesBtn.TextSize = 10
+KorlesBtn.TextSize = 9
 KorlesBtn.Parent = Header
 Instance.new("UICorner", KorlesBtn).CornerRadius = UDim.new(0, 6)
 
 local ResetTargetBtn = Instance.new("TextButton")
-ResetTargetBtn.Size = UDim2.fromOffset(82, 24)
-ResetTargetBtn.Position = UDim2.new(1, -160, 0, 7)
+ResetTargetBtn.Size = UDim2.fromOffset(86, 24)
+ResetTargetBtn.Position = UDim2.new(1, -166, 0, 7)
 ResetTargetBtn.BackgroundColor3 = Color3.fromRGB(59, 30, 102)
 ResetTargetBtn.Font = Enum.Font.GothamBold
 ResetTargetBtn.Text = "RESET TARGET"
@@ -545,7 +882,7 @@ Instance.new("UICorner", ResetTargetBtn).CornerRadius = UDim.new(0, 6)
 
 local UnloadBtn = Instance.new("TextButton")
 UnloadBtn.Size = UDim2.fromOffset(64, 24)
-UnloadBtn.Position = UDim2.new(1, -72, 0, 7)
+UnloadBtn.Position = UDim2.new(1, -74, 0, 7)
 UnloadBtn.BackgroundColor3 = Color3.fromRGB(153, 27, 27)
 UnloadBtn.Font = Enum.Font.GothamBlack
 UnloadBtn.Text = "UNLOAD"
@@ -554,7 +891,7 @@ UnloadBtn.TextSize = 9
 UnloadBtn.Parent = Header
 Instance.new("UICorner", UnloadBtn).CornerRadius = UDim.new(0, 6)
 
---// Baris 2: Whitelist Username Controller
+--// Baris 2: Whitelist Username + Filter Favorit + Toggle Editor
 local WhitelistBar = Instance.new("Frame")
 WhitelistBar.Size = UDim2.new(1, -24, 0, 34)
 WhitelistBar.Position = UDim2.fromOffset(12, 44)
@@ -568,11 +905,11 @@ wStroke.Color = Color3.fromRGB(126, 34, 206)
 wStroke.Thickness = 1
 
 local TargetDropdownBtn = Instance.new("TextButton")
-TargetDropdownBtn.Size = UDim2.fromOffset(220, 24)
+TargetDropdownBtn.Size = UDim2.fromOffset(195, 24)
 TargetDropdownBtn.Position = UDim2.fromOffset(6, 5)
 TargetDropdownBtn.BackgroundColor3 = Color3.fromRGB(88, 28, 135)
 TargetDropdownBtn.Font = Enum.Font.GothamBlack
-TargetDropdownBtn.Text = "TARGET: @" .. LocalPlayer.Name .. " (YOU) ▾"
+TargetDropdownBtn.Text = "TARGET: @" .. LocalPlayer.Name .. " ▾"
 TargetDropdownBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 TargetDropdownBtn.TextSize = 9
 TargetDropdownBtn.TextTruncate = Enum.TextTruncate.AtEnd
@@ -581,11 +918,11 @@ TargetDropdownBtn.Parent = WhitelistBar
 Instance.new("UICorner", TargetDropdownBtn).CornerRadius = UDim.new(0, 5)
 
 local WhitelistInput = Instance.new("TextBox")
-WhitelistInput.Size = UDim2.new(1, -356, 1, 0)
-WhitelistInput.Position = UDim2.fromOffset(234, 0)
+WhitelistInput.Size = UDim2.new(1, -478, 1, 0)
+WhitelistInput.Position = UDim2.fromOffset(208, 0)
 WhitelistInput.BackgroundTransparency = 1
 WhitelistInput.Font = Enum.Font.Gotham
-WhitelistInput.PlaceholderText = "Ketik username teman untuk whitelist..."
+WhitelistInput.PlaceholderText = "Username teman..."
 WhitelistInput.PlaceholderColor3 = Color3.fromRGB(130, 118, 160)
 WhitelistInput.Text = ""
 WhitelistInput.TextColor3 = Color3.fromRGB(245, 240, 255)
@@ -596,8 +933,8 @@ WhitelistInput.ZIndex = 9
 WhitelistInput.Parent = WhitelistBar
 
 local AddWhitelistBtn = Instance.new("TextButton")
-AddWhitelistBtn.Size = UDim2.fromOffset(58, 24)
-AddWhitelistBtn.Position = UDim2.new(1, -118, 0, 5)
+AddWhitelistBtn.Size = UDim2.fromOffset(48, 24)
+AddWhitelistBtn.Position = UDim2.new(1, -264, 0, 5)
 AddWhitelistBtn.BackgroundColor3 = Color3.fromRGB(22, 163, 74)
 AddWhitelistBtn.Font = Enum.Font.GothamBlack
 AddWhitelistBtn.Text = "+ ADD"
@@ -608,8 +945,8 @@ AddWhitelistBtn.Parent = WhitelistBar
 Instance.new("UICorner", AddWhitelistBtn).CornerRadius = UDim.new(0, 5)
 
 local DelWhitelistBtn = Instance.new("TextButton")
-DelWhitelistBtn.Size = UDim2.fromOffset(50, 24)
-DelWhitelistBtn.Position = UDim2.new(1, -56, 0, 5)
+DelWhitelistBtn.Size = UDim2.fromOffset(42, 24)
+DelWhitelistBtn.Position = UDim2.new(1, -212, 0, 5)
 DelWhitelistBtn.BackgroundColor3 = Color3.fromRGB(127, 29, 29)
 DelWhitelistBtn.Font = Enum.Font.GothamBold
 DelWhitelistBtn.Text = "DEL"
@@ -618,6 +955,30 @@ DelWhitelistBtn.TextSize = 9
 DelWhitelistBtn.ZIndex = 9
 DelWhitelistBtn.Parent = WhitelistBar
 Instance.new("UICorner", DelWhitelistBtn).CornerRadius = UDim.new(0, 5)
+
+local FavFilterBtn = Instance.new("TextButton")
+FavFilterBtn.Size = UDim2.fromOffset(68, 24)
+FavFilterBtn.Position = UDim2.new(1, -164, 0, 5)
+FavFilterBtn.BackgroundColor3 = Color3.fromRGB(46, 26, 78)
+FavFilterBtn.Font = Enum.Font.GothamBlack
+FavFilterBtn.Text = "★ FAV: OFF"
+FavFilterBtn.TextColor3 = Color3.fromRGB(253, 224, 71)
+FavFilterBtn.TextSize = 9
+FavFilterBtn.ZIndex = 9
+FavFilterBtn.Parent = WhitelistBar
+Instance.new("UICorner", FavFilterBtn).CornerRadius = UDim.new(0, 5)
+
+local ToggleEditorBtn = Instance.new("TextButton")
+ToggleEditorBtn.Size = UDim2.fromOffset(86, 24)
+ToggleEditorBtn.Position = UDim2.new(1, -92, 0, 5)
+ToggleEditorBtn.BackgroundColor3 = Color3.fromRGB(126, 34, 206)
+ToggleEditorBtn.Font = Enum.Font.GothamBlack
+ToggleEditorBtn.Text = "EDIT ACC ▾"
+ToggleEditorBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ToggleEditorBtn.TextSize = 9
+ToggleEditorBtn.ZIndex = 9
+ToggleEditorBtn.Parent = WhitelistBar
+Instance.new("UICorner", ToggleEditorBtn).CornerRadius = UDim.new(0, 5)
 
 --// Dropdown Daftar Player Server & Whitelist
 local TargetMenu = Instance.new("ScrollingFrame")
@@ -642,7 +1003,241 @@ tmPad.PaddingRight = UDim.new(0, 4)
 local tmLayout = Instance.new("UIListLayout", TargetMenu)
 tmLayout.Padding = UDim.new(0, 3)
 
---// Scrollable Grid (Langsung 13 Item Whitelist)
+--// ==========================================
+--// PANEL ACCESSORY TRANSFORM EDITOR (UKURAN, POSISI & ARAH)
+--// ==========================================
+local EditorOpen = false
+
+local TransformPanel = Instance.new("Frame")
+TransformPanel.Name = "AccessoryTransformEditor"
+TransformPanel.Size = UDim2.new(1, -24, 0, 126)
+TransformPanel.Position = UDim2.fromOffset(12, 84)
+TransformPanel.BackgroundColor3 = Color3.fromRGB(20, 15, 36)
+TransformPanel.BorderSizePixel = 0
+TransformPanel.Visible = false
+TransformPanel.Parent = MainFrame
+Instance.new("UICorner", TransformPanel).CornerRadius = UDim.new(0, 8)
+local tpStroke = Instance.new("UIStroke", TransformPanel)
+tpStroke.Color = Color3.fromRGB(168, 85, 247)
+tpStroke.Thickness = 1.2
+
+local EditorHeaderLbl = Instance.new("TextLabel")
+EditorHeaderLbl.Size = UDim2.new(1, -130, 0, 22)
+EditorHeaderLbl.Position = UDim2.fromOffset(10, 4)
+EditorHeaderLbl.BackgroundTransparency = 1
+EditorHeaderLbl.Font = Enum.Font.GothamBlack
+EditorHeaderLbl.Text = "EDITOR AKSESORI: (Pilih item yang dipakai)"
+EditorHeaderLbl.TextColor3 = Color3.fromRGB(233, 213, 255)
+EditorHeaderLbl.TextSize = 10
+EditorHeaderLbl.TextXAlignment = Enum.TextXAlignment.Left
+EditorHeaderLbl.TextTruncate = Enum.TextTruncate.AtEnd
+EditorHeaderLbl.Parent = TransformPanel
+
+local ResetTransformBtn = Instance.new("TextButton")
+ResetTransformBtn.Size = UDim2.fromOffset(108, 20)
+ResetTransformBtn.Position = UDim2.new(1, -116, 0, 5)
+ResetTransformBtn.BackgroundColor3 = Color3.fromRGB(190, 24, 93)
+ResetTransformBtn.Font = Enum.Font.GothamBlack
+ResetTransformBtn.Text = "RESET POS/SIZE"
+ResetTransformBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ResetTransformBtn.TextSize = 8
+ResetTransformBtn.Parent = TransformPanel
+Instance.new("UICorner", ResetTransformBtn).CornerRadius = UDim.new(0, 5)
+
+local ControlsGrid = Instance.new("Frame")
+ControlsGrid.Size = UDim2.new(1, -16, 1, -30)
+ControlsGrid.Position = UDim2.fromOffset(8, 28)
+ControlsGrid.BackgroundTransparency = 1
+ControlsGrid.Parent = TransformPanel
+
+local cgLayout = Instance.new("UIGridLayout", ControlsGrid)
+cgLayout.CellSize = UDim2.new(0.5, -4, 0, 22)
+cgLayout.CellPadding = UDim2.fromOffset(8, 3)
+cgLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+local TransformUpdaters = {}
+
+local function GetSelectedAccessoryRecord()
+    local key, entry = GetActiveTargetEntry()
+    local outfit = entry.Outfit
+
+    if SelectedEditItemId and outfit.Accessories[SelectedEditItemId] then
+        return key, entry, outfit.Accessories[SelectedEditItemId]
+    end
+
+    -- Fallback ke aksesori pertama yang sedang dipakai target
+    for idStr, acc in pairs(outfit.Accessories) do
+        SelectedEditItemId = idStr
+        return key, entry, acc
+    end
+
+    SelectedEditItemId = nil
+    return key, entry, nil
+end
+
+local function ApplyEditedTransform(accRecord)
+    if not accRecord then return end
+    accRecord.Transform = SanitizeTransform(accRecord.Transform)
+    local key = GetActiveTargetEntry()
+    local plr = ResolvePlayerByWhitelistKey(key)
+    if plr and plr.Character then
+        UpdateAccessoryTransformOnChar(plr.Character, accRecord.Id, accRecord.Transform)
+    end
+    TriggerAutoSave()
+end
+
+local function RefreshTransformEditorUI()
+    local _, _, acc = GetSelectedAccessoryRecord()
+    if acc then
+        acc.Transform = SanitizeTransform(acc.Transform)
+        EditorHeaderLbl.Text = "EDITING: " .. string.upper(acc.Name)
+    else
+        EditorHeaderLbl.Text = "EDITOR AKSESORI: (Equip salah satu item dulu)"
+    end
+    for _, fn in pairs(TransformUpdaters) do
+        fn(acc and acc.Transform or DefaultTransform(), acc ~= nil)
+    end
+end
+
+local function CreateTransformControl(order, labelText, fieldKey, minVal, maxVal, stepVal, suffix)
+    local row = Instance.new("Frame")
+    row.LayoutOrder = order
+    row.BackgroundColor3 = Color3.fromRGB(28, 21, 48)
+    row.BorderSizePixel = 0
+    row.Parent = ControlsGrid
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 5)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.fromOffset(128, 22)
+    lbl.Position = UDim2.fromOffset(6, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextColor3 = Color3.fromRGB(228, 220, 248)
+    lbl.TextSize = 9
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local minusBtn = Instance.new("TextButton")
+    minusBtn.Size = UDim2.fromOffset(20, 16)
+    minusBtn.Position = UDim2.fromOffset(136, 3)
+    minusBtn.BackgroundColor3 = Color3.fromRGB(55, 35, 92)
+    minusBtn.Font = Enum.Font.GothamBlack
+    minusBtn.Text = "-"
+    minusBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    minusBtn.TextSize = 11
+    minusBtn.Parent = row
+    Instance.new("UICorner", minusBtn).CornerRadius = UDim.new(0, 4)
+
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(1, -188, 0, 6)
+    bar.Position = UDim2.new(0, 160, 0.5, -3)
+    bar.BackgroundColor3 = Color3.fromRGB(14, 11, 24)
+    bar.BorderSizePixel = 0
+    bar.Parent = row
+    Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new(0.5, 0, 1, 0)
+    fill.BackgroundColor3 = Color3.fromRGB(168, 85, 247)
+    fill.BorderSizePixel = 0
+    fill.Parent = bar
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+    local plusBtn = Instance.new("TextButton")
+    plusBtn.Size = UDim2.fromOffset(20, 16)
+    plusBtn.Position = UDim2.new(1, -24, 0, 3)
+    plusBtn.BackgroundColor3 = Color3.fromRGB(55, 35, 92)
+    plusBtn.Font = Enum.Font.GothamBlack
+    plusBtn.Text = "+"
+    plusBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    plusBtn.TextSize = 11
+    plusBtn.Parent = row
+    Instance.new("UICorner", plusBtn).CornerRadius = UDim.new(0, 4)
+
+    local function UpdateVisual(tData, hasAcc)
+        local val = tData[fieldKey] or 0
+        local alpha = math.clamp((val - minVal) / (maxVal - minVal), 0, 1)
+        fill.Size = UDim2.new(alpha, 0, 1, 0)
+        fill.BackgroundColor3 = hasAcc and Color3.fromRGB(168, 85, 247) or Color3.fromRGB(70, 60, 95)
+        if suffix == "°" then
+            lbl.Text = string.format("%s: %d°", labelText, math.floor(val))
+        else
+            lbl.Text = string.format("%s: %.2f%s", labelText, val, suffix or "")
+        end
+    end
+
+    TransformUpdaters[fieldKey] = UpdateVisual
+
+    local function SetFieldValue(newVal)
+        local _, _, acc = GetSelectedAccessoryRecord()
+        if not acc then return end
+        acc.Transform = SanitizeTransform(acc.Transform)
+        if suffix == "°" then
+            acc.Transform[fieldKey] = math.clamp(math.floor(newVal + 0.5), minVal, maxVal)
+        else
+            acc.Transform[fieldKey] = math.clamp(Round2(newVal), minVal, maxVal)
+        end
+        UpdateVisual(acc.Transform, true)
+        ApplyEditedTransform(acc)
+    end
+
+    minusBtn.MouseButton1Click:Connect(function()
+        local _, _, acc = GetSelectedAccessoryRecord()
+        if not acc then return end
+        SetFieldValue((acc.Transform[fieldKey] or 0) - stepVal)
+    end)
+
+    plusBtn.MouseButton1Click:Connect(function()
+        local _, _, acc = GetSelectedAccessoryRecord()
+        if not acc then return end
+        SetFieldValue((acc.Transform[fieldKey] or 0) + stepVal)
+    end)
+
+    local dragging = false
+    bar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+        end
+    end)
+    Bind(UserInputService.InputEnded, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+        end
+    end)
+    Bind(UserInputService.InputChanged, function(input)
+        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+            local rel = math.clamp((input.Position.X - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+            local raw = minVal + (maxVal - minVal) * rel
+            if suffix == "°" then
+                raw = math.floor(raw / stepVal + 0.5) * stepVal
+            else
+                raw = math.floor(raw / stepVal + 0.5) * stepVal
+            end
+            SetFieldValue(raw)
+        end
+    end)
+end
+
+CreateTransformControl(1, "Ukuran (Size)", "Scale", 0.30, 2.50, 0.05, "x")
+CreateTransformControl(2, "Putar X (Pitch)", "RotX", -180, 180, 5, "°")
+CreateTransformControl(3, "Kiri / Kanan (X)", "PosX", -2.50, 2.50, 0.05, "")
+CreateTransformControl(4, "Arah Y (Yaw)", "RotY", -180, 180, 5, "°")
+CreateTransformControl(5, "Bawah / Atas (Y)", "PosY", -2.50, 2.50, 0.05, "")
+CreateTransformControl(6, "Miring Z (Roll)", "RotZ", -180, 180, 5, "°")
+CreateTransformControl(7, "Depan / Blkg (Z)", "PosZ", -2.50, 2.50, 0.05, "")
+
+ResetTransformBtn.MouseButton1Click:Connect(function()
+    local _, _, acc = GetSelectedAccessoryRecord()
+    if not acc then return end
+    acc.Transform = DefaultTransform()
+    RefreshTransformEditorUI()
+    ApplyEditedTransform(acc)
+    if StatusFooter then
+        StatusFooter.Text = "POSISI & UKURAN DI-RESET: " .. string.upper(acc.Name)
+    end
+end)
+
+--// Scrollable Grid
 local ScrollGrid = Instance.new("ScrollingFrame")
 ScrollGrid.Size = UDim2.new(1, -24, 1, -120)
 ScrollGrid.Position = UDim2.fromOffset(12, 86)
@@ -661,7 +1256,7 @@ GridPadding.PaddingLeft = UDim.new(0, 8)
 GridPadding.PaddingRight = UDim.new(0, 8)
 
 local GridLayout = Instance.new("UIGridLayout", ScrollGrid)
-GridLayout.CellSize = UDim2.fromOffset(162, 184)
+GridLayout.CellSize = UDim2.fromOffset(165, 186)
 GridLayout.CellPadding = UDim2.fromOffset(8, 8)
 GridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 
@@ -669,32 +1264,77 @@ Bind(GridLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
     ScrollGrid.CanvasSize = UDim2.fromOffset(0, GridLayout.AbsoluteContentSize.Y + 18)
 end)
 
-local StatusFooter = Instance.new("TextLabel")
+local function SetEditorVisibility(open)
+    EditorOpen = open
+    TransformPanel.Visible = open
+    ToggleEditorBtn.Text = open and "EDIT ACC ▴" or "EDIT ACC ▾"
+    ToggleEditorBtn.BackgroundColor3 = open and Color3.fromRGB(219, 39, 119) or Color3.fromRGB(126, 34, 206)
+
+    if open then
+        ScrollGrid.Position = UDim2.fromOffset(12, 216)
+        ScrollGrid.Size = UDim2.new(1, -24, 1, -250)
+        RefreshTransformEditorUI()
+    else
+        ScrollGrid.Position = UDim2.fromOffset(12, 86)
+        ScrollGrid.Size = UDim2.new(1, -24, 1, -120)
+    end
+end
+
+ToggleEditorBtn.MouseButton1Click:Connect(function()
+    SetEditorVisibility(not EditorOpen)
+end)
+
+StatusFooter = Instance.new("TextLabel")
 StatusFooter.Size = UDim2.new(1, -24, 0, 22)
 StatusFooter.Position = UDim2.new(0, 12, 1, -28)
 StatusFooter.BackgroundColor3 = Color3.fromRGB(24, 18, 42)
 StatusFooter.Font = Enum.Font.GothamBold
-StatusFooter.Text = "13 WHITELIST ITEMS READY  •  KORLES R15 & R6  •  [R-ALT] HIDE / SHOW"
+StatusFooter.Text = HasLoadedSave
+    and "AUTO-SAVE LOADED  •  FAVORITES & OUTFIT RESTORED  •  [R-ALT] HIDE / SHOW"
+    or "13 WHITELIST ITEMS READY  •  TRANSFORM EDITOR + FAVORITES  •  [R-ALT] HIDE / SHOW"
 StatusFooter.TextColor3 = Color3.fromRGB(190, 175, 225)
 StatusFooter.TextSize = 9
 StatusFooter.Parent = MainFrame
 Instance.new("UICorner", StatusFooter).CornerRadius = UDim.new(0, 6)
 
 --// ==========================================
---// LOGIKA EQUIP, KORLES & TARGET UPDATE
+--// LOGIKA EQUIP, FAVORIT, AUTO-SAVE & KORLES
 --// ==========================================
 local function UpdateHeaderAndTargetUI()
     local key, entry = GetActiveTargetEntry()
     local outfit = entry.Outfit
     local isSelf = (key == string.lower(LocalPlayer.Name))
     local plr = ResolvePlayerByWhitelistKey(key)
-    local statusTag = isSelf and " (YOU)" or (plr and " (IN SERVER)" or " (OFFLINE)")
+    local statusTag = isSelf and " (YOU)" or (plr and " (ONLINE)" or " (OFFLINE)")
     TargetDropdownBtn.Text = "TARGET: @" .. entry.Username .. statusTag .. " ▾"
 
     local kOn = outfit.Korles == true
     KorlesBtn.Text = kOn and "KORLES: ON" or "KORLES: OFF"
     KorlesBtn.BackgroundColor3 = kOn and Color3.fromRGB(219, 39, 119) or Color3.fromRGB(46, 26, 78)
+
+    AutoSaveBtn.Text = AutoSaveEnabled and "SAVE: ON" or "SAVE: OFF"
+    AutoSaveBtn.BackgroundColor3 = AutoSaveEnabled and Color3.fromRGB(22, 163, 74) or Color3.fromRGB(46, 26, 78)
+
+    FavFilterBtn.Text = ShowFavoritesOnly and "★ FAV: ON" or "★ FAV: OFF"
+    FavFilterBtn.BackgroundColor3 = ShowFavoritesOnly and Color3.fromRGB(161, 98, 7) or Color3.fromRGB(46, 26, 78)
+
+    RefreshTransformEditorUI()
 end
+
+AutoSaveBtn.MouseButton1Click:Connect(function()
+    AutoSaveEnabled = not AutoSaveEnabled
+    WriteSaveNow()
+    UpdateHeaderAndTargetUI()
+    StatusFooter.Text = AutoSaveEnabled
+        and "AUTO-SAVE DIAKTIFKAN (OUTFIT & FAVORIT TERSIMPAN OTOMATIS)"
+        or "AUTO-SAVE DIMATIKAN"
+end)
+
+FavFilterBtn.MouseButton1Click:Connect(function()
+    ShowFavoritesOnly = not ShowFavoritesOnly
+    UpdateHeaderAndTargetUI()
+    if RenderGrid then RenderGrid() end
+end)
 
 KorlesBtn.MouseButton1Click:Connect(function()
     local key, entry = GetActiveTargetEntry()
@@ -713,6 +1353,7 @@ KorlesBtn.MouseButton1Click:Connect(function()
         RestoreKorlesChar(uid, char)
         StatusFooter.Text = string.format("KORLES DIMATIKAN UNTUK @%s", entry.Username)
     end
+    TriggerAutoSave()
     UpdateHeaderAndTargetUI()
 end)
 
@@ -727,17 +1368,30 @@ local function ToggleEquipItemOnTarget(item)
 
     if equipped then
         outfit.Accessories[idKey] = nil
+        if SelectedEditItemId == idKey then
+            SelectedEditItemId = nil
+        end
         if char then
             NextOpToken(uid, "acc_" .. idKey)
             RemoveAccessoryFromChar(char, item.Id)
         end
     else
-        outfit.Accessories[idKey] = item
+        local accRecord = {
+            Id = item.Id,
+            Name = item.Name,
+            Tag = item.Tag,
+            Price = item.Price,
+            Transform = DefaultTransform(),
+        }
+        outfit.Accessories[idKey] = accRecord
+        SelectedEditItemId = idKey
         if char then
-            ApplyAccessoryAsync(uid, char, item.Id)
+            ApplyAccessoryAsync(uid, char, accRecord)
         end
     end
 
+    TriggerAutoSave()
+    RefreshTransformEditorUI()
     if RenderGrid then RenderGrid() end
 end
 
@@ -751,86 +1405,159 @@ RenderGrid = function()
 
     local _, targetEntry = GetActiveTargetEntry()
     local outfit = targetEntry.Outfit
+    local renderedCount = 0
 
     for idx, item in ipairs(WhitelistCatalog) do
-        local equipped = outfit.Accessories[tostring(item.Id)] ~= nil
-        local Card = Instance.new("Frame")
-        Card.LayoutOrder = idx
-        Card.BackgroundColor3 = Color3.fromRGB(25, 20, 42)
-        Card.BorderSizePixel = 0
-        Card.Parent = ScrollGrid
-        Instance.new("UICorner", Card).CornerRadius = UDim.new(0, 8)
+        local idKey = tostring(item.Id)
+        local isFav = Favorites[idKey] == true
 
-        local cStroke = Instance.new("UIStroke", Card)
-        cStroke.Thickness = equipped and 1.6 or 1
-        cStroke.Color = equipped and Color3.fromRGB(219, 39, 119) or Color3.fromRGB(52, 40, 82)
+        if not ShowFavoritesOnly or isFav then
+            renderedCount += 1
+            local equipped = outfit.Accessories[idKey] ~= nil
+            local isBeingEdited = equipped and (SelectedEditItemId == idKey)
 
-        local ThumbBg = Instance.new("Frame")
-        ThumbBg.Size = UDim2.new(1, -12, 0, 94)
-        ThumbBg.Position = UDim2.fromOffset(6, 6)
-        ThumbBg.BackgroundColor3 = Color3.fromRGB(16, 13, 28)
-        ThumbBg.BorderSizePixel = 0
-        ThumbBg.Parent = Card
-        Instance.new("UICorner", ThumbBg).CornerRadius = UDim.new(0, 6)
+            local Card = Instance.new("Frame")
+            Card.LayoutOrder = isFav and idx or (idx + 100)
+            Card.BackgroundColor3 = Color3.fromRGB(25, 20, 42)
+            Card.BorderSizePixel = 0
+            Card.Parent = ScrollGrid
+            Instance.new("UICorner", Card).CornerRadius = UDim.new(0, 8)
 
-        local ThumbImg = Instance.new("ImageLabel")
-        ThumbImg.Size = UDim2.new(1, -8, 1, -8)
-        ThumbImg.Position = UDim2.fromOffset(4, 4)
-        ThumbImg.BackgroundTransparency = 1
-        ThumbImg.ScaleType = Enum.ScaleType.Fit
-        ThumbImg.Image = string.format("rbxthumb://type=Asset&id=%d&w=150&h=150", item.Id)
-        ThumbImg.Parent = ThumbBg
+            local cStroke = Instance.new("UIStroke", Card)
+            cStroke.Thickness = equipped and 1.6 or 1
+            cStroke.Color = isBeingEdited and Color3.fromRGB(244, 114, 182)
+                or (equipped and Color3.fromRGB(219, 39, 119) or Color3.fromRGB(52, 40, 82))
 
-        local TagBadge = Instance.new("TextLabel")
-        TagBadge.Size = UDim2.fromOffset(50, 15)
-        TagBadge.Position = UDim2.fromOffset(4, 4)
-        TagBadge.BackgroundColor3 = Color3.fromRGB(46, 26, 78)
-        TagBadge.Font = Enum.Font.GothamBlack
-        TagBadge.Text = item.Tag
-        TagBadge.TextColor3 = Color3.fromRGB(216, 180, 254)
-        TagBadge.TextSize = 8
-        TagBadge.Parent = ThumbBg
-        Instance.new("UICorner", TagBadge).CornerRadius = UDim.new(0, 4)
+            local ThumbBg = Instance.new("Frame")
+            ThumbBg.Size = UDim2.new(1, -12, 0, 94)
+            ThumbBg.Position = UDim2.fromOffset(6, 6)
+            ThumbBg.BackgroundColor3 = Color3.fromRGB(16, 13, 28)
+            ThumbBg.BorderSizePixel = 0
+            ThumbBg.Parent = Card
+            Instance.new("UICorner", ThumbBg).CornerRadius = UDim.new(0, 6)
 
-        local PriceBadge = Instance.new("TextLabel")
-        PriceBadge.Size = UDim2.fromOffset(66, 15)
-        PriceBadge.Position = UDim2.new(1, -70, 0, 4)
-        PriceBadge.BackgroundColor3 = Color3.fromRGB(28, 22, 48)
-        PriceBadge.Font = Enum.Font.GothamBold
-        PriceBadge.Text = FormatCompactRobux(item.Price)
-        PriceBadge.TextColor3 = Color3.fromRGB(134, 239, 172)
-        PriceBadge.TextSize = 8
-        PriceBadge.Parent = ThumbBg
-        Instance.new("UICorner", PriceBadge).CornerRadius = UDim.new(0, 4)
+            local ThumbImg = Instance.new("ImageLabel")
+            ThumbImg.Size = UDim2.new(1, -8, 1, -8)
+            ThumbImg.Position = UDim2.fromOffset(4, 4)
+            ThumbImg.BackgroundTransparency = 1
+            ThumbImg.ScaleType = Enum.ScaleType.Fit
+            ThumbImg.Image = string.format("rbxthumb://type=Asset&id=%d&w=150&h=150", item.Id)
+            ThumbImg.Parent = ThumbBg
 
-        local ItemName = Instance.new("TextLabel")
-        ItemName.Size = UDim2.new(1, -12, 0, 34)
-        ItemName.Position = UDim2.fromOffset(6, 104)
-        ItemName.BackgroundTransparency = 1
-        ItemName.Font = Enum.Font.GothamBold
-        ItemName.Text = item.Name
-        ItemName.TextColor3 = Color3.fromRGB(240, 234, 255)
-        ItemName.TextSize = 10
-        ItemName.TextWrapped = true
-        ItemName.TextTruncate = Enum.TextTruncate.AtEnd
-        ItemName.TextYAlignment = Enum.TextYAlignment.Top
-        ItemName.Parent = Card
+            local TagBadge = Instance.new("TextLabel")
+            TagBadge.Size = UDim2.fromOffset(46, 15)
+            TagBadge.Position = UDim2.fromOffset(4, 4)
+            TagBadge.BackgroundColor3 = Color3.fromRGB(46, 26, 78)
+            TagBadge.Font = Enum.Font.GothamBlack
+            TagBadge.Text = item.Tag
+            TagBadge.TextColor3 = Color3.fromRGB(216, 180, 254)
+            TagBadge.TextSize = 8
+            TagBadge.Parent = ThumbBg
+            Instance.new("UICorner", TagBadge).CornerRadius = UDim.new(0, 4)
 
-        local ActionBtn = Instance.new("TextButton")
-        ActionBtn.Size = UDim2.new(1, -12, 0, 26)
-        ActionBtn.Position = UDim2.new(0, 6, 1, -32)
-        ActionBtn.BackgroundColor3 = equipped and Color3.fromRGB(190, 24, 93) or Color3.fromRGB(126, 34, 206)
-        ActionBtn.Font = Enum.Font.GothamBlack
-        ActionBtn.Text = equipped and "UNEQUIP" or "EQUIP"
-        ActionBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-        ActionBtn.TextSize = 10
-        ActionBtn.Parent = Card
-        Instance.new("UICorner", ActionBtn).CornerRadius = UDim.new(0, 6)
+            local PriceBadge = Instance.new("TextLabel")
+            PriceBadge.Size = UDim2.fromOffset(60, 15)
+            PriceBadge.Position = UDim2.new(1, -86, 0, 4)
+            PriceBadge.BackgroundColor3 = Color3.fromRGB(28, 22, 48)
+            PriceBadge.Font = Enum.Font.GothamBold
+            PriceBadge.Text = FormatCompactRobux(item.Price)
+            PriceBadge.TextColor3 = Color3.fromRGB(134, 239, 172)
+            PriceBadge.TextSize = 8
+            PriceBadge.Parent = ThumbBg
+            Instance.new("UICorner", PriceBadge).CornerRadius = UDim.new(0, 4)
 
-        ActionBtn.MouseButton1Click:Connect(function()
-            if ScriptUnloaded then return end
-            ToggleEquipItemOnTarget(item)
-        end)
+            -- Tombol Favorit Bintang
+            local FavBtn = Instance.new("TextButton")
+            FavBtn.Size = UDim2.fromOffset(20, 16)
+            FavBtn.Position = UDim2.new(1, -23, 0, 4)
+            FavBtn.BackgroundColor3 = isFav and Color3.fromRGB(120, 53, 15) or Color3.fromRGB(32, 24, 54)
+            FavBtn.Font = Enum.Font.GothamBlack
+            FavBtn.Text = isFav and "★" or "☆"
+            FavBtn.TextColor3 = isFav and Color3.fromRGB(253, 224, 71) or Color3.fromRGB(160, 150, 185)
+            FavBtn.TextSize = 11
+            FavBtn.Parent = ThumbBg
+            Instance.new("UICorner", FavBtn).CornerRadius = UDim.new(0, 4)
+
+            FavBtn.MouseButton1Click:Connect(function()
+                if ScriptUnloaded then return end
+                if Favorites[idKey] then
+                    Favorites[idKey] = nil
+                else
+                    Favorites[idKey] = true
+                end
+                TriggerAutoSave()
+                RenderGrid()
+            end)
+
+            local ItemName = Instance.new("TextLabel")
+            ItemName.Size = UDim2.new(1, -12, 0, 34)
+            ItemName.Position = UDim2.fromOffset(6, 104)
+            ItemName.BackgroundTransparency = 1
+            ItemName.Font = Enum.Font.GothamBold
+            ItemName.Text = item.Name
+            ItemName.TextColor3 = Color3.fromRGB(240, 234, 255)
+            ItemName.TextSize = 10
+            ItemName.TextWrapped = true
+            ItemName.TextTruncate = Enum.TextTruncate.AtEnd
+            ItemName.TextYAlignment = Enum.TextYAlignment.Top
+            ItemName.Parent = Card
+
+            if equipped then
+                local ActionBtn = Instance.new("TextButton")
+                ActionBtn.Size = UDim2.new(0.62, -8, 0, 26)
+                ActionBtn.Position = UDim2.new(0, 6, 1, -32)
+                ActionBtn.BackgroundColor3 = Color3.fromRGB(190, 24, 93)
+                ActionBtn.Font = Enum.Font.GothamBlack
+                ActionBtn.Text = "UNEQUIP"
+                ActionBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+                ActionBtn.TextSize = 9
+                ActionBtn.Parent = Card
+                Instance.new("UICorner", ActionBtn).CornerRadius = UDim.new(0, 6)
+
+                local EditBtn = Instance.new("TextButton")
+                EditBtn.Size = UDim2.new(0.38, -8, 0, 26)
+                EditBtn.Position = UDim2.new(0.62, 2, 1, -32)
+                EditBtn.BackgroundColor3 = isBeingEdited and Color3.fromRGB(168, 85, 247) or Color3.fromRGB(59, 30, 102)
+                EditBtn.Font = Enum.Font.GothamBlack
+                EditBtn.Text = "EDIT"
+                EditBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+                EditBtn.TextSize = 9
+                EditBtn.Parent = Card
+                Instance.new("UICorner", EditBtn).CornerRadius = UDim.new(0, 6)
+
+                ActionBtn.MouseButton1Click:Connect(function()
+                    if ScriptUnloaded then return end
+                    ToggleEquipItemOnTarget(item)
+                end)
+
+                EditBtn.MouseButton1Click:Connect(function()
+                    if ScriptUnloaded then return end
+                    SelectedEditItemId = idKey
+                    if not EditorOpen then
+                        SetEditorVisibility(true)
+                    else
+                        RefreshTransformEditorUI()
+                    end
+                    RenderGrid()
+                end)
+            else
+                local ActionBtn = Instance.new("TextButton")
+                ActionBtn.Size = UDim2.new(1, -12, 0, 26)
+                ActionBtn.Position = UDim2.new(0, 6, 1, -32)
+                ActionBtn.BackgroundColor3 = Color3.fromRGB(126, 34, 206)
+                ActionBtn.Font = Enum.Font.GothamBlack
+                ActionBtn.Text = "EQUIP"
+                ActionBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+                ActionBtn.TextSize = 10
+                ActionBtn.Parent = Card
+                Instance.new("UICorner", ActionBtn).CornerRadius = UDim.new(0, 6)
+
+                ActionBtn.MouseButton1Click:Connect(function()
+                    if ScriptUnloaded then return end
+                    ToggleEquipItemOnTarget(item)
+                end)
+            end
+        end
     end
 
     ScrollGrid.CanvasSize = UDim2.fromOffset(0, GridLayout.AbsoluteContentSize.Y + 18)
@@ -871,7 +1598,9 @@ local function RebuildTargetDropdown()
         btn.MouseButton1Click:Connect(function()
             EnsureWhitelistEntry(key)
             ActiveTargetKey = key
+            SelectedEditItemId = nil
             TargetMenu.Visible = false
+            TriggerAutoSave()
             UpdateHeaderAndTargetUI()
             RenderGrid()
         end)
@@ -912,8 +1641,10 @@ local function AddInputToWhitelist()
 
     local key = EnsureWhitelistEntry(matchedName)
     ActiveTargetKey = key
+    SelectedEditItemId = nil
     WhitelistInput.Text = ""
     TargetMenu.Visible = false
+    TriggerAutoSave()
     UpdateHeaderAndTargetUI()
     RenderGrid()
     StatusFooter.Text = string.format("WHITELISTED & TARGETING @%s  •  [R-ALT] HIDE / SHOW", matchedName)
@@ -945,6 +1676,8 @@ DelWhitelistBtn.MouseButton1Click:Connect(function()
     local selfKey = string.lower(LocalPlayer.Name)
     if ActiveTargetKey == selfKey then
         ResetOutfitForKey(selfKey)
+        SelectedEditItemId = nil
+        TriggerAutoSave()
         UpdateHeaderAndTargetUI()
         RenderGrid()
         StatusFooter.Text = "AVATAR SENDIRI DI-RESET (TIDAK BISA HAPUS DIRI SENDIRI DARI WHITELIST)"
@@ -954,6 +1687,8 @@ DelWhitelistBtn.MouseButton1Click:Connect(function()
     ResetOutfitForKey(ActiveTargetKey)
     WhitelistedUsers[ActiveTargetKey] = nil
     ActiveTargetKey = selfKey
+    SelectedEditItemId = nil
+    TriggerAutoSave()
     UpdateHeaderAndTargetUI()
     RenderGrid()
     StatusFooter.Text = string.format("DIHAPUS DARI WHITELIST: @%s", removedName)
@@ -961,6 +1696,8 @@ end)
 
 ResetTargetBtn.MouseButton1Click:Connect(function()
     ResetOutfitForKey(ActiveTargetKey)
+    SelectedEditItemId = nil
+    TriggerAutoSave()
     UpdateHeaderAndTargetUI()
     RenderGrid()
     StatusFooter.Text = "TARGET AVATAR DIKEMBALIKAN KE SEMULA"
@@ -995,6 +1732,16 @@ Bind(UserInputService.InputBegan, function(input, gp)
         TargetMenu.Visible = false
     end
 end)
+
+--// Terapkan ulang outfit tersimpan saat script pertama kali dijalankan
+if HasLoadedSave then
+    for k, entry in pairs(WhitelistedUsers) do
+        local plr = ResolvePlayerByWhitelistKey(k)
+        if plr and plr.Character then
+            ApplyOutfitToCharacter(plr.UserId, plr.Character, entry.Outfit)
+        end
+    end
+end
 
 UpdateHeaderAndTargetUI()
 RenderGrid()
